@@ -10,6 +10,7 @@ const g = require('./general');
 const prefix = 'cfg:ticketcfg:';
 const pending = new Map();
 const dashboards = new Map();
+const textWaiters = new Map();
 const dashboardKey = (guildId, userId) => `${guildId}:${userId}`;
 const id = () => randomUUID().replace(/-/g, '').slice(0, 20);
 
@@ -59,7 +60,7 @@ function dashboardPayload(guildId) {
         `**Rôle staff :** ${config.staffRoleId ? `<@&${config.staffRoleId}>` : 'aucun'}`,
         `**Logs :** ${config.logChannelId ? `<#${config.logChannelId}>` : 'aucun'}`,
         '', '**Catégories de tickets :**', categorySummary,
-        '', 'Ajoute des catégories, choisis leur catégorie Discord de création, puis publie le panneau. Les champs texte se règlent en MP, sans formulaire.'
+        '', 'Ajoute des catégories, choisis leur catégorie Discord de création, puis publie le panneau. Les champs texte se règlent dans ce salon.'
     ].join('\n').replace(/<#0>/g, 'à définir');
     return { embeds: [g.embed('🎟️ Paramètres des tickets', description)], components: rows, allowedMentions: { parse: [] } };
 }
@@ -108,32 +109,33 @@ async function refreshPanel(guild) {
     const config = store.get(guild.id).tickets;
     if (config.panelChannelId && config.panelMessageId && categoriesOf(config).length) await publishPanel(guild).catch(error => console.error('Panneau tickets :', error.message));
 }
-async function ask(dm, prompt, current, required = true, max = 1200) {
+async function ask(channel, userId, prompt, current, required = true, max = 1200) {
     const hint = current ? `\nValeur actuelle : ${current}\nEnvoie un point pour la garder.` : '';
-    const message = await dm.send(`${prompt}${hint}\nEnvoie le mot annuler pour arrêter.`);
-    const collected = await dm.awaitMessages({ filter: item => !item.author.bot, max: 1, time: 180000 });
-    const answer = collected.first();
-    await message.delete().catch(() => {});
-    if (!answer) throw new Error('Temps écoulé. Relance le menu des tickets pour reprendre.');
-    const text = answer.content.trim();
-    await answer.delete().catch(() => {});
-    if (text.toLowerCase() === 'annuler') throw new Error('Configuration annulée.');
-    if (text === '.' && current) return String(current);
-    if (!text && required) throw new Error('La réponse ne peut pas être vide. Relance le menu et réessaie.');
-    if (text.length > max) throw new Error(`Maximum ${max} caractères.`);
-    return text;
+    if (textWaiters.has(userId)) throw new Error('Une autre saisie de ticket est déjà ouverte pour toi. Termine-la avant de recommencer.');
+    const message = await channel.send({ content: `✏️ **${prompt}**${hint}\nRéponds directement à ce message dans le salon.${max > 2000 ? ' Pour un texte long, envoie plusieurs réponses puis écris « terminé ».' : ''} Écris « annuler » pour arrêter.`, allowedMentions: { parse: [] } });
+    return new Promise((resolve, reject) => {
+        const waiter = { userId, channelId: channel.id, promptId: message.id, current, required, max, multiple: max > 2000, parts: [], resolve, reject, timer: null };
+        waiter.timer = setTimeout(() => {
+            if (textWaiters.get(userId) !== waiter) return;
+            textWaiters.delete(userId);
+            reject(new Error('Temps écoulé. Relance le menu des tickets pour reprendre.'));
+        }, 180000);
+        waiter.timer.unref?.();
+        textWaiters.set(userId, waiter);
+    });
 }
 async function beginCategory(interaction, existing = null) {
     const config = store.get(interaction.guildId).tickets;
     if (!existing && categoriesOf(config).length >= 25) throw new Error('Discord limite le panneau à 25 catégories.');
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     try {
-        const dm = await interaction.user.createDM();
-        await dm.send(`🛠️ Configuration ${existing ? `de « ${existing.name} »` : 'd’une nouvelle catégorie de ticket'}. Réponds aux étapes ici en MP.`);
-        const name = await ask(dm, '1/4 • Nom de la catégorie (ex. Gestion staff)', existing?.name || '', true, 80);
-        const description = await ask(dm, '2/4 • Courte description affichée sur le panneau', existing?.description || '', true, 100);
-        const emoji = await ask(dm, '3/4 • Émoji de la catégorie (ou `-` pour aucun)', existing?.emoji || '🎫', false, 50);
-        const openingMessage = await ask(dm, '4/4 • Message de bienvenue envoyé dans le ticket. Tu peux écrire `{member}`.', existing?.openingMessage || 'Bonjour {member}, décris ta demande ici.', true, 1200);
+        const channel = interaction.channel;
+        if (!channel?.isTextBased()) throw new Error('Impossible d’écrire dans le salon de la commande.');
+        await channel.send({ content: `🛠️ Configuration ${existing ? `de « ${existing.name} »` : 'd’une nouvelle catégorie de ticket'}. Réponds aux étapes dans ce salon.`, allowedMentions: { parse: [] } });
+        const name = await ask(channel, interaction.user.id, '1/4 • Nom de la catégorie (ex. Gestion staff)', existing?.name || '', true, 80);
+        const description = await ask(channel, interaction.user.id, '2/4 • Courte description affichée sur le panneau', existing?.description || '', true, 100);
+        const emoji = await ask(channel, interaction.user.id, '3/4 • Émoji de la catégorie (ou `-` pour aucun)', existing?.emoji || '🎫', false, 50);
+        const openingMessage = await ask(channel, interaction.user.id, '4/4 • Message de bienvenue envoyé dans le ticket. Tu peux écrire `{member}`.', existing?.openingMessage || 'Bonjour {member}, décris ta demande ici.', true, 1200);
         const normalizedEmoji = emoji === '-' ? '' : emoji;
         if (normalizedEmoji && !emojiOption(normalizedEmoji)) throw new Error('Émoji invalide. Recommence et envoie un émoji valide ou `-`.');
         const token = id();
@@ -144,16 +146,17 @@ async function beginCategory(interaction, existing = null) {
             new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`${prefix}parent-auto:${token}`).setLabel('Créer la catégorie Discord automatiquement').setEmoji('✨').setStyle(ButtonStyle.Success), new ButtonBuilder().setCustomId(`${prefix}parent-cancel:${token}`).setLabel('Annuler').setStyle(ButtonStyle.Secondary))
         ] });
     } catch (error) {
-        await interaction.editReply({ content: `Je n’ai pas pu terminer la configuration en MP : ${error.message}`, components: [] }).catch(() => {});
+        await interaction.editReply({ content: `Je n’ai pas pu terminer la configuration : ${error.message}`, components: [] }).catch(() => {});
     }
 }
 async function beginPanelText(interaction) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     try {
-        const dm = await interaction.user.createDM(), config = store.get(interaction.guildId).tickets;
-        await dm.send('🎨 Personnalisation du panneau de tickets. Réponds aux étapes en MP.');
-        const title = await ask(dm, '1/2 • Titre du panneau', config.panelTitle || '🎟️・Contactez-nous', true, 256);
-        const description = await ask(dm, '2/2 • Message général affiché avant les catégories', config.panelDescription || 'Sélectionne la catégorie qui correspond à ta demande.', true, 3500);
+        const channel = interaction.channel, config = store.get(interaction.guildId).tickets;
+        if (!channel?.isTextBased()) throw new Error('Impossible d’écrire dans le salon de la commande.');
+        await channel.send({ content: '🎨 Personnalisation du panneau de tickets. Réponds aux étapes dans ce salon.', allowedMentions: { parse: [] } });
+        const title = await ask(channel, interaction.user.id, '1/2 • Titre du panneau', config.panelTitle || '🎟️・Contactez-nous', true, 256);
+        const description = await ask(channel, interaction.user.id, '2/2 • Message général affiché avant les catégories', config.panelDescription || 'Sélectionne la catégorie qui correspond à ta demande.', true, 3500);
         store.mutate(interaction.guildId, state => { state.tickets.panelTitle = title; state.tickets.panelDescription = description; });
         await refreshPanel(interaction.guild);
         await refreshDashboard(interaction.guild, interaction.user.id, interaction.client);
@@ -292,4 +295,30 @@ async function handle(interaction) {
     }
     return false;
 }
-module.exports = { open, handle, panelPayload, publishPanel };
+async function onMessage(message) {
+    if (message.author.bot) return false;
+    const waiter = textWaiters.get(message.author.id);
+    if (!waiter || message.channelId !== waiter.channelId || message.reference?.messageId !== waiter.promptId) return false;
+    const text = message.content.trim();
+    const finish = (value, error = null) => {
+        clearTimeout(waiter.timer);
+        textWaiters.delete(waiter.userId);
+        if (error) waiter.reject(error); else waiter.resolve(value);
+    };
+    if (text.toLowerCase() === 'annuler') finish(null, new Error('Configuration annulée.'));
+    else if (text === '.' && waiter.current) finish(String(waiter.current));
+    else if (waiter.multiple && text.toLowerCase() === 'terminé') {
+        const value = waiter.parts.join('\n');
+        if (!value && waiter.required) finish(null, new Error('La réponse ne peut pas être vide. Relance le menu et réessaie.'));
+        else finish(value);
+    }
+    else {
+        const combined = [...waiter.parts, text].join('\n');
+        if (!text && waiter.required) finish(null, new Error('La réponse ne peut pas être vide. Relance le menu et réessaie.'));
+        else if (combined.length > waiter.max) finish(null, new Error(`Maximum ${waiter.max} caractères.`));
+        else if (waiter.multiple) waiter.parts.push(text);
+        else finish(text);
+    }
+    return true;
+}
+module.exports = { open, handle, onMessage, panelPayload, publishPanel };
