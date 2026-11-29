@@ -6,6 +6,9 @@ module.exports = {
     name: 'interactionCreate',
     async execute(interaction) {
         try {
+            // Les interactions du gestionnaire (notamment la fermeture modmail) doivent
+            // être acquittées immédiatement avant les autres routeurs.
+            if (interaction.customId?.startsWith('mg:') && await require('../utils/managementInteractions').handle(interaction)) return;
             if (await require('../utils/slashGeneral').handle(interaction)) return;
             if (await require('../utils/captcha').handle(interaction)) return;
             if (await require('../utils/serverConfigInteractions').handle(interaction)) return;
@@ -17,7 +20,6 @@ module.exports = {
             else await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral }).catch(() => {});
             return;
         }
-        if (await require('../utils/managementInteractions').handle(interaction)) return;
         if (!interaction.isButton() || !['suggestion:up', 'suggestion:down'].includes(interaction.customId)) return;
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         const work = async () => {

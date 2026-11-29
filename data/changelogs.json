@@ -1,4 +1,5 @@
 [
+  { "version": "1.10.11", "date": "2026-11-29", "changes": ["Acquittement immédiat des boutons de fermeture modmail pour éviter les interactions expirées (DiscordAPIError 10062)."] },
   { "version": "1.10.10", "date": "2026-11-29", "changes": ["La fermeture d’un ticket se confirme maintenant avec les boutons Confirmer / Annuler, sans fenêtre de formulaire."] },
   { "version": "1.10.9", "date": "2026-11-29", "changes": ["Refonte de +ticket settings en menu interactif : catégories personnalisées, choix du salon de création, panneau à texte personnalisé, rôle staff et salon de logs configurables sans formulaire.", "Le panneau public permet aux membres de choisir la catégorie voulue avant la création de leur ticket privé."] },
   { "version": "1.10.8", "date": "2026-11-29", "changes": ["Configuration de updatebot et du script de réparation vers le nouveau dépôt GitHub ; migration automatique depuis les anciens dépôts Protect."] },

@@ -53,7 +53,7 @@ async function handle(interaction) {
         return true;
     }
     if (interaction.isButton() && action === 'modmail-close') {
-        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        if (!interaction.deferred && !interaction.replied) await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         if (!tools.authorized(interaction.guild, interaction.user.id, interaction.member)) { await interaction.editReply('Réservé aux administrateurs.'); return true; }
         const mail = require('./modmail');
         const ticket = mail.ticketForChannel(interaction.guildId, interaction.channelId);
