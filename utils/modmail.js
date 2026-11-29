@@ -8,6 +8,12 @@ const closing = new Map();
 function ticketForChannel(guildId, channelId) {
     return Object.entries(store.get(guildId).tickets).find(([, record]) => record.channelId === channelId && !record.closed);
 }
+function markTicketClosed(guildId, userId, channelId, reason) {
+    store.mutate(guildId, state => {
+        const record = state.tickets[userId];
+        if (record?.channelId === channelId && !record.closed) Object.assign(record, { closed: true, closedAt: Date.now(), closeReason: reason });
+    });
+}
 function close(guild, channelId, client, actorId, reason = 'Fermeture par l’équipe') {
     const key = `${guild.id}:${channelId}`;
     if (closing.has(key)) return closing.get(key);
@@ -54,10 +60,20 @@ function open(guild, member, client, openedBy) {
                 throw error;
             });
             if (channel) return { channel, created: false };
+            markTicketClosed(guild.id, member.id, current.channelId, 'Salon supprimé sur Discord');
         }
         if (config.categoryId) {
-            const category = await guild.channels.fetch(config.categoryId);
-            if (!category || category.type !== ChannelType.GuildCategory) throw new Error('La catégorie modmail a été supprimée ou est invalide.');
+            let category;
+            try { category = await guild.channels.fetch(config.categoryId); }
+            catch (error) { if (error.code !== 10003) throw error; }
+            if (!category || category.type !== ChannelType.GuildCategory) {
+                configStore.mutate(guild.id, (state, all) => {
+                    if (state.modmail.categoryId !== config.categoryId) return;
+                    state.modmail = { ...state.modmail, enabled: false, categoryId: null };
+                    if (all.modmailGuildId === guild.id) all.modmailGuildId = null;
+                });
+                throw new Error('La catégorie modmail configurée a été supprimée ou n’est plus valide. Le modmail a été désactivé automatiquement ; un administrateur doit le reconfigurer avec +modmail on.');
+            }
         } else if (!openedBy) throw new Error('Aucune catégorie modmail configurée.');
         const channel = await guild.channels.create({ name: `modmail-${member.id}`, type: ChannelType.GuildText, parent: config.categoryId,
             permissionOverwrites: [{ id: guild.id, deny: [P.ViewChannel] }, { id: client.user.id, allow: [P.ViewChannel, P.SendMessages, P.EmbedLinks] }],
@@ -101,7 +117,17 @@ async function receive(message) {
             try { member = await guild.members.fetch(message.author.id); }
             catch (error) { if (error.code === 10007) throw new Error('Tu dois être membre du serveur pour ouvrir un modmail.'); throw error; }
             ({ channel, created } = await open(guild, member, message.client));
-        } else channel = await message.client.channels.fetch(target.channelId);
+        } else {
+            channel = await message.client.channels.fetch(target.channelId).catch(error => {
+                if (error.code === 10003) return null;
+                throw error;
+            });
+            if (!channel?.isTextBased()) {
+                markTicketClosed(target.guildId, message.author.id, target.channelId, 'Salon supprimé ou invalide sur Discord');
+                if (settings.read().dmEnabled) await message.reply({ content: 'Ton ancien ticket modmail a été fermé car son salon n’existe plus. Demande à un administrateur de reconfigurer le modmail.', allowedMentions: { parse: [] } }).catch(() => {});
+                return;
+            }
+        }
         if (!channel?.isTextBased()) throw new Error('Salon modmail introuvable.');
         const lines = attachments.map(a => a.url);
         const description = [text, ...lines].filter(Boolean).join('\n');
@@ -112,7 +138,12 @@ async function receive(message) {
         if (created && settings.read().dmEnabled) await message.reply({ embeds: [g.embed('📩 Modmail', 'Ton ticket a été ouvert et ton message a été envoyé à l’équipe. Réponds ici pour continuer la discussion.')], allowedMentions: { parse: [] } });
     } catch (error) {
         console.error('Réception modmail :', error);
-        if (settings.read().dmEnabled) await message.reply({ content: '❌ Impossible d’envoyer ton modmail. Vérifie que tu es membre du serveur. Si le problème persiste, un administrateur doit vérifier la catégorie et les permissions du bot.', allowedMentions: { parse: [] } }).catch(() => {});
+        if (settings.read().dmEnabled) {
+            const messageText = error.message.startsWith('La catégorie modmail')
+                ? `❌ ${error.message}`
+                : '❌ Impossible d’envoyer ton modmail. Vérifie que tu es membre du serveur. Si le problème persiste, un administrateur doit vérifier la catégorie et les permissions du bot.';
+            await message.reply({ content: messageText, allowedMentions: { parse: [] } }).catch(() => {});
+        }
     }
 }
 module.exports = { open, receive, close, ticketForChannel };
