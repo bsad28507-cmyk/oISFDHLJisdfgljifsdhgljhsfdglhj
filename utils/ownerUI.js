@@ -25,7 +25,7 @@ async function confirm(message, text, action, authorize = interaction => setting
 async function form(message, title, fields, action, authorize = interaction => settings.isOwner(interaction.user.id)) {
     const key = randomUUID();
     const row = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`ui:form:${key}:open`).setLabel('Configurer avec le menu').setStyle(ButtonStyle.Primary));
-    const sent = await message.reply({ embeds: [g.embed(title, 'Ouvre le menu pour choisir les salons, rôles et options. Les textes libres se saisissent en MP, étape par étape.')], components: [row], allowedMentions: { parse: [] } });
+    const sent = await message.reply({ embeds: [g.embed(title, 'Ouvre le menu pour choisir les salons, rôles et options. Les textes libres se saisissent directement dans ce salon, étape par étape.')], components: [row], allowedMentions: { parse: [] } });
     const session = { key, title, fields, action, authorize, userId: message.author.id, guildId: message.guild?.id, values: Object.fromEntries(fields.map(field => [field.id, String(field.value ?? '').trim()])), current: 0, opened: false, initialMessage: sent, notice: '' };
     session.timer = setTimeout(() => {
         sessions.delete(key);
@@ -84,7 +84,7 @@ function render(session) {
             new ButtonBuilder().setCustomId(`ui:form:${session.key}:toggle:${session.current}:on`).setLabel('Activer').setStyle(current === 'on' ? ButtonStyle.Success : ButtonStyle.Secondary),
             new ButtonBuilder().setCustomId(`ui:form:${session.key}:toggle:${session.current}:off`).setLabel('Désactiver').setStyle(current === 'off' ? ButtonStyle.Danger : ButtonStyle.Secondary)));
     } else {
-        rows.push(new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`ui:form:${session.key}:text:${session.current}`).setLabel(session.waiting === session.current ? 'Réponse attendue en MP…' : 'Saisir en MP').setEmoji('✉️').setStyle(ButtonStyle.Primary).setDisabled(session.waiting === session.current)));
+        rows.push(new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`ui:form:${session.key}:text:${session.current}`).setLabel(session.waiting === session.current ? 'Réponse attendue…' : 'Saisir dans le salon').setEmoji('✏️').setStyle(ButtonStyle.Primary).setDisabled(session.waiting === session.current)));
     }
     const actions = [];
     if (!field.required && current) actions.push(new ButtonBuilder().setCustomId(`ui:form:${session.key}:clear:${session.current}`).setLabel('Vider').setStyle(ButtonStyle.Secondary));
@@ -107,10 +107,10 @@ function cancelWaiter(userId) {
     textWaiters.delete(userId);
     waiter.resolve({ cancelled: true });
 }
-async function waitForText(userId, prompt, field) {
+async function waitForText(userId, prompt, channelId, field) {
     return new Promise(resolve => {
         const max = field.max || 500, multiple = max > 2000;
-        const waiter = { userId, promptId: prompt.id, parts: [], max, multiple, resolve, timer: null };
+        const waiter = { userId, promptId: prompt.id, channelId, parts: [], max, multiple, resolve, timer: null };
         waiter.timer = setTimeout(() => {
             if (textWaiters.get(userId) === waiter) textWaiters.delete(userId);
             resolve({ timeout: true });
@@ -120,11 +120,10 @@ async function waitForText(userId, prompt, field) {
     });
 }
 async function onMessage(message) {
-    if (message.guild || message.author.bot) return false;
+    if (message.author.bot) return false;
     const waiter = textWaiters.get(message.author.id);
-    if (!waiter || message.reference?.messageId !== waiter.promptId) return false;
+    if (!waiter || message.channelId !== waiter.channelId || message.reference?.messageId !== waiter.promptId) return false;
     const text = message.content.trim();
-    await message.delete().catch(() => {});
     if (text.toLowerCase() === 'annuler') {
         clearTimeout(waiter.timer); textWaiters.delete(waiter.userId); waiter.resolve({ cancelled: true }); return true;
     }
@@ -193,20 +192,20 @@ async function handle(interaction) {
     if (action === 'text' && interaction.isButton()) {
         const index = Number(rawIndex), field = session.fields[index];
         if (!field) { await interaction.followUp({ content: 'Réglage introuvable.', flags: MessageFlags.Ephemeral }); return true; }
-        if (textWaiters.has(interaction.user.id)) { await interaction.followUp({ content: 'Termine d’abord la saisie déjà ouverte en MP.', flags: MessageFlags.Ephemeral }); return true; }
-        session.current = index; session.waiting = index; session.notice = 'Réponds directement au message du bot en MP. La saisie expire après 3 minutes.';
+        if (textWaiters.has(interaction.user.id)) { await interaction.followUp({ content: 'Termine d’abord la saisie déjà ouverte dans le salon.', flags: MessageFlags.Ephemeral }); return true; }
+        session.current = index; session.waiting = index; session.notice = 'Réponds directement au message du bot dans ce salon. La saisie expire après 3 minutes.';
         await interaction.editReply(render(session));
         try {
-            const dm = await interaction.user.createDM(), max = field.max || 500;
-            const prompt = await dm.send(`✏️ **${field.label}**\nRéponds directement à ce message avec ta valeur.${max > 2000 ? ' Pour un texte long, envoie plusieurs réponses puis écris « terminé ».' : ''} Envoie « annuler » pour garder la valeur actuelle.`);
-            const result = await waitForText(interaction.user.id, prompt, field);
-            await prompt.delete().catch(() => {});
+            const channel = interaction.channel, max = field.max || 500;
+            if (!channel?.isTextBased()) throw new Error('Impossible d’écrire dans le salon de la commande.');
+            const prompt = await channel.send(`✏️ **${field.label}**\nRéponds directement à ce message avec ta valeur.${max > 2000 ? ' Pour un texte long, envoie plusieurs réponses à ce message puis écris « terminé ».' : ''} Envoie « annuler » pour garder la valeur actuelle.`);
+            const result = await waitForText(interaction.user.id, prompt, channel.id, field);
             if (session.saving || sessions.get(session.key) !== session) return true;
             if (result.value !== undefined) { session.values[field.id] = result.value.trim(); session.notice = 'Valeur enregistrée dans le menu.'; }
             else if (result.error) session.notice = `❌ ${result.error}`;
             else if (result.cancelled) session.notice = 'Saisie annulée ; la valeur précédente est conservée.';
             else session.notice = 'Délai dépassé. Rouvre la saisie depuis ce menu.';
-        } catch (error) { session.notice = `Impossible de saisir en MP : ${error.message}`; }
+        } catch (error) { session.notice = `Impossible de saisir dans ce salon : ${error.message}`; }
         session.waiting = null;
         await interaction.editReply(render(session)).catch(() => {});
         return true;
