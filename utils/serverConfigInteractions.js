@@ -1,4 +1,4 @@
-const { ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle, MessageFlags, PermissionFlagsBits: P, ChannelType } = require('discord.js');
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits: P, ChannelType } = require('discord.js');
 const store = require('./serverConfigStore');
 const tools = require('./managementTools');
 const g = require('./general');
@@ -87,17 +87,20 @@ async function handle(interaction) {
     if (interaction.isButton() && action === 'ticket-close') {
         const ticket = store.get(interaction.guildId).openTickets[interaction.channelId];
         if (!ticket || !ticketAccess(interaction.guild, interaction.user.id, interaction.member, ticket)) { await interaction.reply({ content: 'Accès refusé.', flags: MessageFlags.Ephemeral }); return true; }
-        const modal = new ModalBuilder().setCustomId('cfg:ticket-confirm-close').setTitle('Fermer le ticket')
-            .addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('reason').setLabel('Raison (facultatif)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(300)));
-        await interaction.showModal(modal); return true;
+        await interaction.reply({ content: 'Veux-tu vraiment fermer ce ticket ?', flags: MessageFlags.Ephemeral, components: [new ActionRowBuilder().addComponents(
+            new ButtonBuilder().setCustomId('cfg:ticket-close-confirm').setLabel('Confirmer').setStyle(ButtonStyle.Danger),
+            new ButtonBuilder().setCustomId('cfg:ticket-close-cancel').setLabel('Annuler').setStyle(ButtonStyle.Secondary))] }); return true;
     }
-    if (interaction.isModalSubmit?.() && action === 'ticket-confirm-close') {
+    if (interaction.isButton() && action === 'ticket-close-cancel') {
+        await interaction.update({ content: 'Fermeture annulée.', components: [] }); return true;
+    }
+    if (interaction.isButton() && action === 'ticket-close-confirm') {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         const ticket = store.get(interaction.guildId).openTickets[interaction.channelId];
         const member = await interaction.guild.members.fetch(interaction.user.id);
         if (!ticketAccess(interaction.guild, interaction.user.id, member, ticket)) { await interaction.editReply('Accès refusé.'); return true; }
-        await interaction.editReply('Fermeture du ticket…');
-        await closeTicket(interaction.guild, interaction.channelId, interaction.fields.getTextInputValue('reason')); return true;
+        await closeTicket(interaction.guild, interaction.channelId, 'Fermé par un membre du ticket.');
+        await interaction.editReply('Ticket fermé.'); return true;
     }
     return false;
 }
