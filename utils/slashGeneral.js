@@ -5,6 +5,7 @@ const options = {
     rolemembers: [['Role', 'role', 'Rôle à consulter', true]], role: [['Role', 'role', 'Rôle à consulter', true]],
     channel: [['Channel', 'salon', 'Salon à consulter', false]],
     user: [['User', 'membre', 'Utilisateur à consulter', false]], member: [['User', 'membre', 'Membre à consulter', false]],
+    prevname: [['User', 'membre', 'Utilisateur à consulter', false]],
     pic: [['User', 'membre', 'Utilisateur dont afficher l’avatar', false]], banner: [['User', 'membre', 'Utilisateur dont afficher la bannière', false]],
     emoji: [['String', 'emoji', 'Émoji Unicode ou personnalisé', true, 100]],
     image: [['String', 'mot-cle', 'Recherche Google Images', true, 500]],

@@ -23,3 +23,5 @@ data/server-config.json
 data/server-config.json.tmp
 data/moderation-actions.json
 data/moderation-actions.json.tmp
+data/previous-names.json
+data/previous-names.json.tmp

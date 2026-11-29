@@ -1,4 +1,5 @@
 [
+  { "version": "1.10.14", "date": "2026-11-29", "changes": ["Ajout de +prevname et /prevname : historique local des noms d’utilisateur, noms globaux et surnoms observés par Protect."] },
   { "version": "1.10.13", "date": "2026-11-29", "changes": ["Après updatebot, le gestionnaire synchronise le code des locations personnelles sans écraser leurs réglages et données, puis relance leurs processus."] },
   { "version": "1.10.12", "date": "2026-11-29", "changes": ["Réparation du modmail lorsque sa catégorie Discord ou un ancien salon de ticket a été supprimé ; la configuration invalide est désactivée et un nouveau réglage est demandé."] },
   { "version": "1.10.11", "date": "2026-11-29", "changes": ["Acquittement immédiat des boutons de fermeture modmail pour éviter les interactions expirées (DiscordAPIError 10062)."] },

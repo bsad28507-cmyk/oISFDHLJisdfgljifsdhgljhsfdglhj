@@ -14,6 +14,7 @@ const definitions = {
     role: ['role <rôle>', 'Affiche les informations relatives à un rôle'],
     channel: ['channel [salon]', 'Affiche les informations relatives à un salon'],
     user: ['user [membre]', 'Affiche les informations relatives à un utilisateur'],
+    prevname: ['prevname [membre]', 'Affiche les anciens noms observés par Protect pour un utilisateur'],
     member: ['member [membre]', 'Affiche les informations relatives à un membre sur le serveur'],
     pic: ['pic [membre]', "Permet de récupérer la photo de profil de quelqu'un"],
     banner: ['banner [membre]', "Permet de récupérer la bannière de quelqu'un"],
@@ -55,6 +56,22 @@ async function execute(name, message, args, client) {
         const icon = guild.iconURL({ size: 256 });
         if (icon) card.setThumbnail(icon);
         return g.reply(message, card);
+    }
+    if (name === 'prevname') {
+        const user = await g.user(message, args, client);
+        if (!user) return fail('Utilisateur introuvable.');
+        const member = await guild.members.fetch(user.id).catch(() => null);
+        const history = require('./previousNames').get(guild.id, user, member);
+        const prior = (values, current) => (current ? values.slice(0, -1) : values).slice(-10).reverse().map(entry => `• **${entry.name.replace(/[`\\]/g, '\\$&')}** — ${g.date(entry.at)}`).join('\n') || 'Aucun changement enregistré.';
+        const text = [
+            `**Utilisateur :** <@${user.id}> (\`${user.id}\`)`,
+            `**Nom actuel :** ${user.username}`,
+            '', '**Anciens noms d’utilisateur :**', prior(history.usernames, user.username),
+            '', '**Anciens noms globaux :**', prior(history.globalNames, user.globalName),
+            '', '**Anciens surnoms sur ce serveur :**', prior(history.nicknames, member?.nickname),
+            '', '*Protect enregistre les changements qu’il observe à partir de maintenant ; il ne peut pas récupérer l’historique antérieur.*'
+        ].join('\n');
+        return g.reply(message, g.embed(`🕘 Anciens noms • ${user.username}`, text));
     }
     if (name === 'vocinfo') {
         const channels = guild.channels.cache.filter(c => [g.ChannelType.GuildVoice, g.ChannelType.GuildStageVoice].includes(c.type));
