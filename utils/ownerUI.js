@@ -1,6 +1,8 @@
-const { ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle, MessageFlags, ComponentType } = require('discord.js');
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder, RoleSelectMenuBuilder, StringSelectMenuBuilder, MessageFlags, ComponentType, ChannelType } = require('discord.js');
 const { randomUUID } = require('node:crypto');
 const settings = require('./settings');
+const g = require('./general');
+const sessions = new Map(), textWaiters = new Map();
 async function confirm(message, text, action, authorize = interaction => settings.isOwner(interaction.user.id)) {
     const key = randomUUID();
     const row = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`${key}:yes`).setLabel('Confirmer').setStyle(ButtonStyle.Danger), new ButtonBuilder().setCustomId(`${key}:no`).setLabel('Annuler').setStyle(ButtonStyle.Secondary));
@@ -22,31 +24,221 @@ async function confirm(message, text, action, authorize = interaction => setting
 }
 async function form(message, title, fields, action, authorize = interaction => settings.isOwner(interaction.user.id)) {
     const key = randomUUID();
-    const row = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(key).setLabel('Ouvrir le formulaire').setStyle(ButtonStyle.Primary));
-    const sent = await message.reply({ content: title, components: [row] });
-    const collector = sent.createMessageComponentCollector({ componentType: ComponentType.Button, time: 120000 });
-    let opened = false;
-    collector.on('collect', async interaction => {
-        try {
-            if (interaction.user.id !== message.author.id || !await authorize(interaction)) return await interaction.reply({ content: 'Menu réservé à son auteur autorisé.', flags: MessageFlags.Ephemeral });
-            if (opened) return await interaction.reply({ content: 'Formulaire déjà ouvert.', flags: MessageFlags.Ephemeral });
-            opened = true;
-            const modal = new ModalBuilder().setCustomId(key).setTitle(title.slice(0, 45));
-            for (const field of fields) {
-                const input = new TextInputBuilder().setCustomId(field.id).setLabel(field.label).setStyle(field.paragraph ? TextInputStyle.Paragraph : TextInputStyle.Short).setRequired(Boolean(field.required)).setMaxLength(field.max || 500);
-                if (field.value) input.setValue(field.value);
-                modal.addComponents(new ActionRowBuilder().addComponents(input));
-            }
-            await interaction.showModal(modal);
-            collector.stop();
-            const submission = await interaction.awaitModalSubmit({ filter: i => i.customId === key && i.user.id === message.author.id, time: 180000 });
-            await submission.deferReply({ flags: MessageFlags.Ephemeral });
-            if (!await authorize(submission)) return await submission.editReply('Accès retiré.');
-            const values = Object.fromEntries(fields.map(field => [field.id, submission.fields.getTextInputValue(field.id).trim()]));
-            try { await action(values); await submission.editReply('✅ Modification enregistrée.'); }
-            catch (error) { await submission.editReply(`❌ ${error.message}`); }
-        } catch (error) { await sent.edit({ content: `Formulaire terminé : ${error.code === 'InteractionCollectorError' ? 'délai expiré' : error.message}`, components: [] }).catch(() => {}); }
-    });
-    collector.on('end', () => sent.edit({ components: [] }).catch(() => {}));
+    const row = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`ui:form:${key}:open`).setLabel('Configurer avec le menu').setStyle(ButtonStyle.Primary));
+    const sent = await message.reply({ embeds: [g.embed(title, 'Ouvre le menu pour choisir les salons, rôles et options. Les textes libres se saisissent en MP, étape par étape.')], components: [row], allowedMentions: { parse: [] } });
+    const session = { key, title, fields, action, authorize, userId: message.author.id, guildId: message.guild?.id, values: Object.fromEntries(fields.map(field => [field.id, String(field.value ?? '').trim()])), current: 0, opened: false, initialMessage: sent, notice: '' };
+    session.timer = setTimeout(() => {
+        sessions.delete(key);
+        cancelWaiter(session.userId);
+        sent.edit({ components: [] }).catch(() => {});
+    }, 15 * 60 * 1000);
+    session.timer.unref?.();
+    sessions.set(key, session);
+    return sent;
 }
-module.exports = { confirm, form };
+
+function fieldType(field) {
+    if (['channel', 'voice', 'category'].includes(field.type)) return 'channel';
+    if (field.type) return field.type;
+    const id = String(field.id).toLowerCase(), label = String(field.label).toLowerCase();
+    if (id === 'enabled' || /on\s*\/\s*off/.test(label)) return 'boolean';
+    if (/rôle|role/.test(label) || ['role', 'roles', 'staff', 'muterole'].includes(id)) return 'role';
+    if (/salon|channel|catégorie|category|vocal|voice/.test(label) || ['channel', 'panel', 'logs', 'hub', 'category'].includes(id)) return 'channel';
+    return 'text';
+}
+function channelTypes(field) {
+    const value = `${field.id} ${field.label}`.toLowerCase();
+    if (field.channelType === 'category' || field.type === 'category' || /catégorie|category/.test(value)) return [ChannelType.GuildCategory];
+    if (field.channelType === 'voice' || field.type === 'voice' || /vocal|voice/.test(value)) return [ChannelType.GuildVoice];
+    return [ChannelType.GuildText, ChannelType.GuildAnnouncement];
+}
+function valueSummary(field, value) {
+    if (!value) return field.required ? 'À renseigner' : 'Non défini';
+    if (fieldType(field) === 'channel' && /^\d{15,22}$/.test(value)) return `<#${value}>`;
+    if (fieldType(field) === 'role') return value.split(',,').map(id => /^\d{15,22}$/.test(id) ? `<@&${id}>` : id).join(', ');
+    return `\`${String(value).replace(/`/g, 'ˋ').slice(0, 400)}\``;
+}
+function render(session) {
+    const field = session.fields[session.current];
+    const current = session.values[field.id] || '';
+    const rows = [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder()
+        .setCustomId(`ui:form:${session.key}:field`).setPlaceholder('Choisir un réglage à modifier')
+        .setMinValues(1).setMaxValues(1).addOptions(session.fields.map((item, index) => ({
+            label: String(item.label || item.id).slice(0, 100), value: String(index),
+            description: valueSummary(item, session.values[item.id]).replace(/[`*]/g, '').slice(0, 100)
+        }))))];
+    const type = fieldType(field);
+    if (type === 'channel') {
+        rows.push(new ActionRowBuilder().addComponents(new ChannelSelectMenuBuilder()
+            .setCustomId(`ui:form:${session.key}:channel:${session.current}`)
+            .setPlaceholder(String(field.label || 'Choisir un salon').slice(0, 150))
+            .setChannelTypes(channelTypes(field)).setMinValues(field.required ? 1 : 0).setMaxValues(1)));
+    } else if (type === 'role') {
+        const multiple = /rôles|roles|séparés|plusieurs/i.test(field.label) || field.multiple;
+        rows.push(new ActionRowBuilder().addComponents(new RoleSelectMenuBuilder()
+            .setCustomId(`ui:form:${session.key}:role:${session.current}`)
+            .setPlaceholder(String(field.label || 'Choisir un rôle').slice(0, 150))
+            .setMinValues(field.required ? 1 : 0).setMaxValues(multiple ? 25 : 1)));
+    } else if (type === 'boolean') {
+        rows.push(new ActionRowBuilder().addComponents(
+            new ButtonBuilder().setCustomId(`ui:form:${session.key}:toggle:${session.current}:on`).setLabel('Activer').setStyle(current === 'on' ? ButtonStyle.Success : ButtonStyle.Secondary),
+            new ButtonBuilder().setCustomId(`ui:form:${session.key}:toggle:${session.current}:off`).setLabel('Désactiver').setStyle(current === 'off' ? ButtonStyle.Danger : ButtonStyle.Secondary)));
+    } else {
+        rows.push(new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`ui:form:${session.key}:text:${session.current}`).setLabel(session.waiting === session.current ? 'Réponse attendue en MP…' : 'Saisir en MP').setEmoji('✉️').setStyle(ButtonStyle.Primary).setDisabled(session.waiting === session.current)));
+    }
+    const actions = [];
+    if (!field.required && current) actions.push(new ButtonBuilder().setCustomId(`ui:form:${session.key}:clear:${session.current}`).setLabel('Vider').setStyle(ButtonStyle.Secondary));
+    actions.push(new ButtonBuilder().setCustomId(`ui:form:${session.key}:save`).setLabel('Enregistrer').setEmoji('✅').setStyle(ButtonStyle.Success));
+    actions.push(new ButtonBuilder().setCustomId(`ui:form:${session.key}:cancel`).setLabel('Annuler').setStyle(ButtonStyle.Danger));
+    rows.push(new ActionRowBuilder().addComponents(actions));
+    const description = [
+        `**Réglage ${session.current + 1}/${session.fields.length} :** ${field.label}`,
+        `**Valeur actuelle :** ${valueSummary(field, current)}`,
+        `**Renseignés :** ${session.fields.filter(item => !item.required || Boolean(session.values[item.id]?.trim())).length}/${session.fields.length}`,
+        '', session.notice || 'Choisis une option, un salon ou un rôle ci-dessous. Tu peux parcourir les réglages avec le premier menu.'
+    ].join('\n');
+    return { embeds: [g.embed(`⚙️ ${session.title}`, description)], components: rows, allowedMentions: { parse: [] } };
+}
+function discard(session) { clearTimeout(session.timer); sessions.delete(session.key); }
+function cancelWaiter(userId) {
+    const waiter = textWaiters.get(userId);
+    if (!waiter) return;
+    clearTimeout(waiter.timer);
+    textWaiters.delete(userId);
+    waiter.resolve({ cancelled: true });
+}
+async function waitForText(userId, prompt, field) {
+    return new Promise(resolve => {
+        const max = field.max || 500, multiple = max > 2000;
+        const waiter = { userId, promptId: prompt.id, parts: [], max, multiple, resolve, timer: null };
+        waiter.timer = setTimeout(() => {
+            if (textWaiters.get(userId) === waiter) textWaiters.delete(userId);
+            resolve({ timeout: true });
+        }, 180000);
+        waiter.timer.unref?.();
+        textWaiters.set(userId, waiter);
+    });
+}
+async function onMessage(message) {
+    if (message.guild || message.author.bot) return false;
+    const waiter = textWaiters.get(message.author.id);
+    if (!waiter || message.reference?.messageId !== waiter.promptId) return false;
+    const text = message.content.trim();
+    await message.delete().catch(() => {});
+    if (text.toLowerCase() === 'annuler') {
+        clearTimeout(waiter.timer); textWaiters.delete(waiter.userId); waiter.resolve({ cancelled: true }); return true;
+    }
+    if (waiter.multiple && text.toLowerCase() === 'terminé') {
+        clearTimeout(waiter.timer); textWaiters.delete(waiter.userId); waiter.resolve({ value: waiter.parts.join('\n') }); return true;
+    }
+    const combined = [...waiter.parts, text].join('\n');
+    if (combined.length > waiter.max) {
+        clearTimeout(waiter.timer); textWaiters.delete(waiter.userId); waiter.resolve({ error: `Maximum ${waiter.max} caractères.` }); return true;
+    }
+    if (waiter.multiple) waiter.parts.push(text);
+    else { clearTimeout(waiter.timer); textWaiters.delete(waiter.userId); waiter.resolve({ value: text }); }
+    return true;
+}
+async function handle(interaction) {
+    if (!interaction.customId?.startsWith('ui:form:')) return false;
+    const [, , key, action, rawIndex, toggleValue] = interaction.customId.split(':');
+    if (action === 'open') await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    else if (!interaction.deferred && !interaction.replied) await interaction.deferUpdate();
+    const session = sessions.get(key);
+    if (!session || interaction.user.id !== session.userId || !(await session.authorize(interaction))) {
+        const payload = { content: 'Ce menu a expiré ou tu n’es pas autorisé.', allowedMentions: { parse: [] } };
+        if (action === 'open') await interaction.editReply({ ...payload, components: [] }).catch(() => {});
+        else await interaction.followUp({ ...payload, flags: MessageFlags.Ephemeral }).catch(() => {});
+        return true;
+    }
+    if (action !== 'open' && session.dashboardMessageId && interaction.message?.id !== session.dashboardMessageId) {
+        await interaction.followUp({ content: 'Ce menu de configuration a été remplacé.', flags: MessageFlags.Ephemeral }); return true;
+    }
+    if (action === 'open') {
+        if (session.opened) { await interaction.editReply({ content: 'Ce menu de configuration est déjà ouvert.' }); return true; }
+        session.opened = true;
+        const sent = await interaction.editReply(render(session));
+        session.dashboardMessageId = sent.id;
+        return true;
+    }
+    if (action === 'field' && interaction.isStringSelectMenu()) {
+        session.current = Math.max(0, Math.min(session.fields.length - 1, Number(interaction.values[0]) || 0));
+        session.notice = '';
+        await interaction.editReply(render(session)); return true;
+    }
+    if (action === 'channel' && interaction.isChannelSelectMenu()) {
+        const field = session.fields[Number(rawIndex)];
+        if (!field) { await interaction.followUp({ content: 'Réglage introuvable.', flags: MessageFlags.Ephemeral }); return true; }
+        session.values[field.id] = interaction.values.join(',,'); session.current = Number(rawIndex); session.notice = '';
+        await interaction.editReply(render(session)); return true;
+    }
+    if (action === 'role' && interaction.isRoleSelectMenu()) {
+        const field = session.fields[Number(rawIndex)];
+        if (!field) { await interaction.followUp({ content: 'Réglage introuvable.', flags: MessageFlags.Ephemeral }); return true; }
+        session.values[field.id] = interaction.values.join(',,'); session.current = Number(rawIndex); session.notice = '';
+        await interaction.editReply(render(session)); return true;
+    }
+    if (action === 'toggle' && interaction.isButton()) {
+        const field = session.fields[Number(rawIndex)];
+        if (!field || !['on', 'off'].includes(toggleValue)) { await interaction.followUp({ content: 'Réglage invalide.', flags: MessageFlags.Ephemeral }); return true; }
+        session.values[field.id] = toggleValue; session.current = Number(rawIndex); session.notice = '';
+        await interaction.editReply(render(session)); return true;
+    }
+    if (action === 'clear' && interaction.isButton()) {
+        const field = session.fields[Number(rawIndex)];
+        if (!field || field.required) { await interaction.followUp({ content: 'Ce champ est obligatoire.', flags: MessageFlags.Ephemeral }); return true; }
+        session.values[field.id] = ''; session.notice = 'Valeur supprimée.';
+        await interaction.editReply(render(session)); return true;
+    }
+    if (action === 'text' && interaction.isButton()) {
+        const index = Number(rawIndex), field = session.fields[index];
+        if (!field) { await interaction.followUp({ content: 'Réglage introuvable.', flags: MessageFlags.Ephemeral }); return true; }
+        if (textWaiters.has(interaction.user.id)) { await interaction.followUp({ content: 'Termine d’abord la saisie déjà ouverte en MP.', flags: MessageFlags.Ephemeral }); return true; }
+        session.current = index; session.waiting = index; session.notice = 'Réponds directement au message du bot en MP. La saisie expire après 3 minutes.';
+        await interaction.editReply(render(session));
+        try {
+            const dm = await interaction.user.createDM(), max = field.max || 500;
+            const prompt = await dm.send(`✏️ **${field.label}**\nRéponds directement à ce message avec ta valeur.${max > 2000 ? ' Pour un texte long, envoie plusieurs réponses puis écris « terminé ».' : ''} Envoie « annuler » pour garder la valeur actuelle.`);
+            const result = await waitForText(interaction.user.id, prompt, field);
+            await prompt.delete().catch(() => {});
+            if (session.saving || sessions.get(session.key) !== session) return true;
+            if (result.value !== undefined) { session.values[field.id] = result.value.trim(); session.notice = 'Valeur enregistrée dans le menu.'; }
+            else if (result.error) session.notice = `❌ ${result.error}`;
+            else if (result.cancelled) session.notice = 'Saisie annulée ; la valeur précédente est conservée.';
+            else session.notice = 'Délai dépassé. Rouvre la saisie depuis ce menu.';
+        } catch (error) { session.notice = `Impossible de saisir en MP : ${error.message}`; }
+        session.waiting = null;
+        await interaction.editReply(render(session)).catch(() => {});
+        return true;
+    }
+    if (action === 'save' && interaction.isButton()) {
+        const missing = session.fields.findIndex(field => field.required && !session.values[field.id]?.trim());
+        if (missing >= 0) {
+            session.current = missing; session.notice = `❌ Le champ « ${session.fields[missing].label} » est obligatoire.`;
+            await interaction.editReply(render(session)); return true;
+        }
+        session.saving = true;
+        session.waiting = null;
+        cancelWaiter(session.userId);
+        try {
+            if (!(await session.authorize(interaction))) throw new Error('Accès retiré.');
+            await session.action(Object.fromEntries(session.fields.map(field => [field.id, session.values[field.id] || ''])));
+            discard(session);
+            await session.initialMessage.edit({ components: [] }).catch(() => {});
+            await interaction.editReply({ content: '✅ Modification enregistrée.', embeds: [], components: [] });
+        } catch (error) {
+            session.saving = false;
+            session.notice = `❌ ${error.message}`;
+            await interaction.editReply(render(session)).catch(() => {});
+        }
+        return true;
+    }
+    if (action === 'cancel' && interaction.isButton()) {
+        cancelWaiter(session.userId);
+        discard(session);
+        await session.initialMessage.edit({ components: [] }).catch(() => {});
+        await interaction.editReply({ content: 'Configuration annulée.', embeds: [], components: [] }); return true;
+    }
+    return false;
+}
+module.exports = { confirm, form, handle, onMessage };

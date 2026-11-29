@@ -1,5 +1,5 @@
 const { randomInt, randomUUID } = require('node:crypto');
-const { ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle, MessageFlags, PermissionFlagsBits: P, ChannelType } = require('discord.js');
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits: P, ChannelType } = require('discord.js');
 const store = require('./serverConfigStore');
 const tools = require('./managementTools');
 const g = require('./general');
@@ -25,7 +25,7 @@ async function configure(message, args) {
         if (channel.type !== ChannelType.GuildText || !channel.permissionsFor(me)?.has([P.ViewChannel, P.SendMessages, P.EmbedLinks]) || !me.permissions.has(P.ManageRoles)) throw new Error('Salon textuel requis ; le bot doit pouvoir y envoyer des embeds et gérer les rôles.');
         if (!safeRole(role, message.guild)) throw new Error('Choisis un rôle vérifié sans permission dangereuse, sous le rôle du bot.');
         const sent = await channel.send({
-            embeds: [g.embed('🛡️ Vérification', 'Clique sur le bouton et réponds au calcul pour recevoir le rôle vérifié.')],
+            embeds: [g.embed('🛡️ Vérification', 'Clique sur le bouton et choisis le bon résultat pour recevoir le rôle vérifié.')],
             components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('captcha:open').setLabel('Se vérifier').setStyle(ButtonStyle.Success))],
             allowedMentions: { parse: [] }
         });
@@ -33,7 +33,7 @@ async function configure(message, args) {
     }, tools.authorize(message));
 }
 async function handle(interaction) {
-    if (!interaction.customId?.startsWith('captcha:') || !(interaction.isButton() || interaction.isModalSubmit())) return false;
+    if (!interaction.customId?.startsWith('captcha:') || !interaction.isButton()) return false;
     if (!interaction.guild || interaction.user.bot) throw new Error('Vérification réservée aux membres du serveur.');
     const config = store.get(interaction.guild.id).captcha;
     if (!config?.enabled || config.channelId !== interaction.channelId) throw new Error('Captcha désactivé ou déplacé.');
@@ -47,23 +47,32 @@ async function handle(interaction) {
         for (const [id, record] of challenges) if (record.expiresAt <= now) challenges.delete(id);
         if ([...challenges.values()].some(r => r.guildId === interaction.guild.id && r.userId === interaction.user.id && r.createdAt + 30000 > now)) throw new Error('Attends 30 secondes avant de redemander un captcha.');
         if (challenges.size >= 10000) throw new Error('Trop de vérifications en cours. Réessaie dans deux minutes.');
-        const a = randomInt(10, 100), b = randomInt(10, 100), id = randomUUID();
-        challenges.set(id, { guildId: interaction.guild.id, userId: interaction.user.id, roleId: config.roleId, messageId: config.messageId, answer: String(a + b), createdAt: now, expiresAt: now + 120000 });
-        const modal = new ModalBuilder().setCustomId(`captcha:answer:${id}`).setTitle('Vérification Protect').addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('answer').setLabel(`Combien font ${a} + ${b} ?`).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(3)));
-        await interaction.showModal(modal); return true;
+        const a = randomInt(10, 100), b = randomInt(10, 100), id = randomUUID(), answer = a + b;
+        const choices = new Set([answer]);
+        while (choices.size < 4) choices.add(Math.max(0, answer + randomInt(-15, 16)));
+        challenges.set(id, { guildId: interaction.guild.id, userId: interaction.user.id, roleId: config.roleId, messageId: config.messageId, answer: String(answer), createdAt: now, expiresAt: now + 120000 });
+        await interaction.reply({ content: `Combien font **${a} + ${b}** ?`, components: [new ActionRowBuilder().addComponents([...choices].sort(() => Math.random() - 0.5).map(value => new ButtonBuilder().setCustomId(`captcha:answer:${id}:${value}`).setLabel(String(value)).setStyle(ButtonStyle.Secondary)))], flags: MessageFlags.Ephemeral });
+        return true;
     }
-    const id = interaction.customId.slice('captcha:answer:'.length), challenge = challenges.get(id);
+    const [, , id, selected] = interaction.customId.split(':');
+    const challenge = challenges.get(id);
     if (!challenge || challenge.used || challenge.userId !== interaction.user.id || challenge.guildId !== interaction.guild.id) throw new Error('Captcha introuvable. Clique de nouveau sur Se vérifier.');
     // Une tentative consomme le défi avant toute requête Discord.
     challenge.used = true;
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    if (challenge.expiresAt <= Date.now() || challenge.roleId !== config.roleId || challenge.messageId !== config.messageId) throw new Error('Captcha expiré ou configuration modifiée. Relance la vérification.');
-    if (interaction.fields.getTextInputValue('answer').trim() !== challenge.answer) throw new Error('Réponse incorrecte. Clique de nouveau sur Se vérifier.');
+    await interaction.deferUpdate();
+    if (challenge.expiresAt <= Date.now() || challenge.roleId !== config.roleId || challenge.messageId !== config.messageId) {
+        await interaction.editReply({ content: 'Captcha expiré ou configuration modifiée. Clique de nouveau sur Se vérifier.', components: [] });
+        return true;
+    }
+    if (selected !== challenge.answer) {
+        await interaction.editReply({ content: 'Réponse incorrecte. Clique de nouveau sur Se vérifier.', components: [] });
+        return true;
+    }
     const role = await interaction.guild.roles.fetch(config.roleId);
     if (!safeRole(role, interaction.guild)) throw new Error('Le rôle vérifié n’est plus attribuable. Préviens un administrateur.');
     const member = await interaction.guild.members.fetch(interaction.user.id);
     await member.roles.add(role.id, 'Captcha Protect réussi');
-    await interaction.editReply('✅ Vérification réussie ! Ton rôle vérifié a été ajouté.');
+    await interaction.editReply({ content: '✅ Vérification réussie ! Ton rôle vérifié a été ajouté.', components: [] });
     return true;
 }
 module.exports = { configure, handle };

@@ -6,6 +6,7 @@ module.exports = {
     name: 'interactionCreate',
     async execute(interaction) {
         try {
+            if (interaction.customId?.startsWith('ui:form:') && await require('../utils/ownerUI').handle(interaction)) return;
             // Les interactions du gestionnaire (notamment la fermeture modmail) doivent
             // être acquittées immédiatement avant les autres routeurs.
             if (interaction.customId?.startsWith('mg:') && await require('../utils/managementInteractions').handle(interaction)) return;

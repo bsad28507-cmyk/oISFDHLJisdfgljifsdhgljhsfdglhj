@@ -1,4 +1,4 @@
-const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle, MessageFlags } = require('discord.js');
+const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags } = require('discord.js');
 const { duration, id } = require('./rentals');
 const { randomUUID } = require('node:crypto');
 const embed = (title, description) => new EmbedBuilder().setColor(0xED1515).setTitle(`Protect • ${title}`).setDescription(description).setFooter({ text: 'Protect Gestion' });
@@ -13,12 +13,14 @@ async function validateToken(token) {
 }
 class Controller {
     constructor(client, config, rentals, supervisor, validate = validateToken, forbiddenTokens = []) {
-        Object.assign(this, { client, config, rentals, supervisor, validate, forbiddenTokens }); this.activating = new Set(); this.removals = new Map();
+        Object.assign(this, { client, config, rentals, supervisor, validate, forbiddenTokens }); this.activating = new Set(); this.removals = new Map(); this.setupSessions = new Map();
     }
     owner(userId) { return userId === this.config.ownerId; }
     async message(message) {
+        if (message.author.bot) return;
+        if (!message.guild && await this.setupMessage(message)) return;
         const prefix = /^!(?:help|remove)(?:\s|$)/i.test(message.content) ? '!' : this.config.prefix;
-        if (message.author.bot || !message.content.startsWith(prefix)) return;
+        if (!message.content.startsWith(prefix)) return;
         const args = message.content.slice(prefix.length).trim().split(/\s+/), command = args.shift()?.toLowerCase();
         if (!['create', 'mybot', 'renew', 'help', 'remove'].includes(command)) return;
         const reply = payload => message.reply({ ...(typeof payload === 'string' ? { content: payload } : payload), allowedMentions: { parse: [], repliedUser: false } });
@@ -30,7 +32,7 @@ class Controller {
                     { name: `${this.config.prefix}mybot`, value: 'Affiche tes bots, leur état, leur durée restante et leur lien d’invitation.' }
                 );
                 if (this.owner(message.author.id)) help.addFields(
-                    { name: `${this.config.prefix}create @client <durée>`, value: 'Crée une location et envoie au client le formulaire privé pour son token et son owner ID.\nExemple : `'+this.config.prefix+'create @client 30j`' },
+                    { name: `${this.config.prefix}create @client <durée>`, value: 'Crée une location et envoie au client les étapes privées pour son token et son owner ID.\nExemple : `'+this.config.prefix+'create @client 30j`' },
                     { name: `${this.config.prefix}renew <ID location ou @client> <durée>`, value: 'Prolonge une location ou relance un bot expiré.\nExemple : `'+this.config.prefix+'renew @client 7j`' },
                     { name: '!remove <ID location ou @client>', value: 'Après confirmation, arrête le bot et supprime sa location ainsi que son token du gestionnaire. Les données du bot sont conservées sur l’hébergement.' },
                     { name: 'Durées', value: '`30m` • `2h` • `7j` • `30j` — de 1 minute à 365 jours par commande. Les commandes create et renew te sont réservées.' }
@@ -52,10 +54,10 @@ class Controller {
                 if (customer.bot) throw new Error('Choisis un client humain.');
                 const record = this.rentals.create(clientId, time);
                 try {
-                    await customer.send({ embeds: [embed('Ton bot personnel', `Une location de **${args[1]}** a été créée pour toi.\nClique sur le bouton pour saisir **le token de ton bot** et **l’ID Discord de son owner** dans un formulaire privé.\n\nLa durée commence à l’activation. Ce lien est valable 24 heures. Active Server Members Intent, Message Content Intent et Presence Intent dans le portail développeur Discord avant l’activation.\n\n**ID de location :** \`${record.id}\``)],
+                    await customer.send({ embeds: [embed('Ton bot personnel', `Une location de **${args[1]}** a été créée pour toi.\nClique sur le bouton pour commencer les étapes privées : token du bot, puis ID Discord de son owner. Réponds directement aux messages du bot en MP.\n\nLa durée commence à l’activation. Ce lien est valable 24 heures. Active Server Members Intent, Message Content Intent et Presence Intent dans le portail développeur Discord avant l’activation.\n\n**ID de location :** \`${record.id}\``)],
                         components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`mgr:setup:${record.id}:${record.nonce}`).setLabel('Configurer mon bot').setStyle(ButtonStyle.Primary))], allowedMentions: { parse: [] } });
                 } catch { this.rentals.store.mutate(all => { delete all[record.id]; }); throw new Error('Le client bloque les MP. Il doit les autoriser avant de recréer la location.'); }
-                return reply({ embeds: [embed('Location créée', `Formulaire envoyé en MP au client.\n**ID :** \`${record.id}\`\n**Durée :** ${args[1]}`)] });
+                return reply({ embeds: [embed('Location créée', `Les étapes de configuration ont été envoyées en MP au client.\n**ID :** \`${record.id}\`\n**Durée :** ${args[1]}`)] });
             }
             if (command === 'renew') {
                 if (args.length !== 2) throw new Error(`Utilise ${this.config.prefix}renew <ID location ou @client> 30j.`);
@@ -77,10 +79,83 @@ class Controller {
             if (description) await reply({ embeds: [embed('Mes bots', description)] });
         } catch (error) { await reply(`❌ ${error.message}`).catch(() => {}); }
     }
+    async setupMessage(message) {
+        const session = this.setupSessions.get(message.author.id);
+        if (!session || message.reference?.messageId !== session.promptId) return false;
+        const value = message.content.trim();
+        const deleted = await message.delete().then(() => true).catch(() => false);
+        const dm = message.channel;
+        if (value.toLowerCase() === 'annuler') {
+            clearTimeout(session.timer); this.setupSessions.delete(session.userId); session.token = '';
+            await dm.send('Configuration annulée.').catch(() => {});
+            return true;
+        }
+        if (session.stage === 'token') {
+            const token = value.replace(/^Bot\s+/i, '');
+            if (!/^[\w.-]{20,200}$/.test(token) || this.forbiddenTokens.includes(token)) {
+                const prompt = await dm.send('❌ Token invalide ou réservé. Réponds à ce message avec le token du bot, ou écris « annuler ».').catch(() => null);
+                if (prompt) session.promptId = prompt.id;
+                return true;
+            }
+            session.token = token;
+            if (!deleted) {
+                session.stage = 'token_cleanup';
+                const prompt = await dm.send('⚠️ Discord ne m’a pas permis de supprimer ta réponse. Supprime le message du token manuellement, puis réponds « supprimé » ici pour continuer.').catch(() => null);
+                if (prompt) session.promptId = prompt.id;
+                return true;
+            }
+            session.stage = 'owner';
+            const prompt = await dm.send('👤 Réponds directement à ce message avec l’**ID Discord de l’owner du bot** (15 à 22 chiffres). Écris « annuler » pour arrêter.').catch(() => null);
+            if (!prompt) { clearTimeout(session.timer); this.setupSessions.delete(session.userId); session.token = ''; return true; }
+            session.promptId = prompt.id;
+            return true;
+        }
+        if (session.stage === 'token_cleanup') {
+            if (!['supprimé', 'supprime', 'delete'].includes(value.toLowerCase())) {
+                const prompt = await dm.send('Supprime d’abord le message qui contient le token, puis réponds « supprimé ».').catch(() => null);
+                if (prompt) session.promptId = prompt.id;
+                return true;
+            }
+            session.stage = 'owner';
+            const prompt = await dm.send('👤 Réponds directement à ce message avec l’**ID Discord de l’owner du bot** (15 à 22 chiffres). Écris « annuler » pour arrêter.').catch(() => null);
+            if (!prompt) { clearTimeout(session.timer); this.setupSessions.delete(session.userId); session.token = ''; return true; }
+            session.promptId = prompt.id;
+            return true;
+        }
+        if (!/^\d{15,22}$/.test(value)) {
+            const prompt = await dm.send('❌ L’ID doit contenir entre 15 et 22 chiffres. Réponds à ce message avec l’ID Discord de l’owner, ou écris « annuler ».').catch(() => null);
+            if (prompt) session.promptId = prompt.id;
+            return true;
+        }
+        clearTimeout(session.timer);
+        this.setupSessions.delete(session.userId);
+        const token = session.token;
+        session.token = '';
+        await this.activateSetup(session.recordId, session.nonce, session.userId, token, value, dm);
+        return true;
+    }
+    async activateSetup(recordId, nonce, userId, token, ownerId, dm) {
+        if (this.activating.has(recordId)) throw new Error('Activation déjà en cours.');
+        this.activating.add(recordId);
+        try {
+            const record = this.rentals.store.read()[recordId];
+            if (!record || record.clientId !== userId || record.nonce !== nonce || record.state !== 'pending' || record.signupExpiresAt <= Date.now()) throw new Error('Invitation expirée ou déjà utilisée. Relance la configuration depuis le bouton reçu en MP.');
+            if (this.forbiddenTokens.includes(token)) throw new Error('Le token du gestionnaire ou du bot principal ne peut pas être utilisé.');
+            const owner = await this.client.users.fetch(ownerId).catch(() => null);
+            if (!owner || owner.bot) throw new Error('L’owner doit être un utilisateur Discord existant. Recommence avec le bouton reçu en MP.');
+            const bot = await this.validate(token);
+            if (bot.id === this.client.user.id) throw new Error('Le bot de gestion ne peut pas être loué. Recommence avec le bouton reçu en MP.');
+            const active = this.rentals.activate(recordId, userId, nonce, token, ownerId, bot.id);
+            await this.supervisor.tick();
+            const latest = this.rentals.store.read()[recordId];
+            await dm.send({ embeds: [embed('Activation enregistrée', `**Bot :** ${bot.username}\n**Owner :** <@${ownerId}>\n**Échéance :** <t:${Math.floor(active.expiresAt / 1000)}:F>\n\n${latest.state === 'failed' ? 'Le lancement a échoué : contacte le gestionnaire.' : 'Le lancement est en cours. Consulte +mybot pour son état.'}\n\n[Inviter ton bot avec slash](https://discord.com/oauth2/authorize?client_id=${bot.id}&permissions=8&scope=bot%20applications.commands)`)], allowedMentions: { parse: [] } });
+        } catch (error) {
+            await dm.send(`❌ ${error.message}`).catch(() => {});
+        } finally { this.activating.delete(recordId); }
+    }
     async interaction(interaction) {
         if (!interaction.customId?.startsWith('mgr:')) return;
         const [, action, recordId, nonce] = interaction.customId.split(':');
-        let locked = false;
         try {
             if (['remove', 'remove-cancel'].includes(action)) {
                 const confirmation = this.removals.get(nonce);
@@ -95,33 +170,26 @@ class Controller {
             const record = this.rentals.store.read()[recordId];
             if (!record || record.clientId !== interaction.user.id || record.nonce !== nonce || record.state !== 'pending' || record.signupExpiresAt <= Date.now()) throw new Error('Invitation réservée à son client, expirée ou déjà utilisée.');
             if (interaction.isButton() && action === 'setup') {
-                const modal = new ModalBuilder().setCustomId(`mgr:submit:${recordId}:${nonce}`).setTitle('Configurer mon bot Protect').addComponents(
-                    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('token').setLabel('Token du bot Discord').setStyle(TextInputStyle.Short).setRequired(true).setMinLength(20).setMaxLength(200)),
-                    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('owner').setLabel('ID Discord de l’owner du bot').setStyle(TextInputStyle.Short).setRequired(true).setMinLength(15).setMaxLength(22))
-                );
-                return interaction.showModal(modal);
+                await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+                if (this.setupSessions.has(interaction.user.id)) throw new Error('Une configuration est déjà en cours en MP. Écris « annuler » pour la fermer.');
+                const dm = await interaction.user.createDM();
+                const prompt = await dm.send('🔐 **Étape 1/2 — token du bot**\nRéponds directement à ce message avec le token. Le bot essaiera de supprimer ta réponse dès sa réception. Si Discord le bloque, il te demandera de la supprimer manuellement. Écris « annuler » pour arrêter.');
+                const session = { userId: interaction.user.id, recordId, nonce, stage: 'token', token: '', promptId: prompt.id, timer: null };
+                session.timer = setTimeout(() => {
+                    if (this.setupSessions.get(session.userId) !== session) return;
+                    this.setupSessions.delete(session.userId); session.token = '';
+                    dm.send('Configuration expirée. Clique de nouveau sur « Configurer mon bot » pour recommencer.').catch(() => {});
+                }, 10 * 60 * 1000);
+                session.timer.unref?.();
+                this.setupSessions.set(interaction.user.id, session);
+                return interaction.editReply('Je t’ai envoyé l’étape de configuration en MP. Réponds directement au message du bot.');
             }
-            if (!interaction.isModalSubmit() || action !== 'submit') return;
-            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-            if (this.activating.has(recordId)) throw new Error('Activation déjà en cours.');
-            this.activating.add(recordId); locked = true;
-            const token = interaction.fields.getTextInputValue('token').trim().replace(/^Bot\s+/i, ''), ownerId = interaction.fields.getTextInputValue('owner').trim();
-            if (!/^[\w.-]{20,200}$/.test(token)) throw new Error('Format du token invalide.');
-            if (!/^\d{15,22}$/.test(ownerId)) throw new Error('ID owner invalide.');
-            if (this.forbiddenTokens.includes(token)) throw new Error('Le token du gestionnaire ou du bot principal ne peut pas être utilisé.');
-            const owner = await this.client.users.fetch(ownerId).catch(() => null);
-            if (!owner || owner.bot) throw new Error('L’owner doit être un utilisateur Discord existant.');
-            const bot = await this.validate(token);
-            if (bot.id === this.client.user.id) throw new Error('Le bot de gestion ne peut pas être loué.');
-            const active = this.rentals.activate(recordId, interaction.user.id, nonce, token, ownerId, bot.id);
-            await this.supervisor.tick();
-            const latest = this.rentals.store.read()[recordId];
-            await interaction.editReply({ embeds: [embed('Activation enregistrée', `**Bot :** ${bot.username}\n**Owner :** <@${ownerId}>\n**Échéance :** <t:${Math.floor(active.expiresAt / 1000)}:F>\n\n${latest.state === 'failed' ? 'Le lancement a échoué : contacte le gestionnaire.' : 'Le lancement est en cours. Consulte +mybot pour son état.'}\n\n[Inviter ton bot avec slash](https://discord.com/oauth2/authorize?client_id=${bot.id}&permissions=8&scope=bot%20applications.commands)`)], allowedMentions: { parse: [] } });
+            if (!interaction.isButton()) return;
         } catch (error) {
             const payload = { content: `❌ ${error.message}`, allowedMentions: { parse: [] } };
             if (interaction.deferred || interaction.replied) await interaction.editReply(payload).catch(() => {});
             else await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral }).catch(() => {});
-        } finally { if (locked) this.activating.delete(recordId); }
+        }
     }
 }
 module.exports = { Controller, validateToken, embed };

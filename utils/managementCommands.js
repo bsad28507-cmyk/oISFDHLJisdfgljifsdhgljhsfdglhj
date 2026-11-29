@@ -181,7 +181,7 @@ async function execute(name, message, args, client) {
         } else {
             const queries = args.length ? tools.parts(args) : [];
             if (queries.length < 2) {
-                if (!queries.length) return form('Déplacer le vocal', [{ id: 'source', label: 'Salon de départ : nom ou ID', required: true }, { id: 'target', label: 'Salon d’arrivée : nom ou ID', required: true }], values => execute(name, message, [`${values.source},,${values.target}`], client));
+                if (!queries.length) return form('Déplacer le vocal', [{ id: 'source', label: 'Salon de départ', type: 'voice', required: true }, { id: 'target', label: 'Salon d’arrivée', type: 'voice', required: true }], values => execute(name, message, [`${values.source},,${values.target}`], client));
                 if (!message.member.voice.channel) throw new Error('Rejoins le salon de départ ou indique départ,,arrivée.');
                 members = [...message.member.voice.channel.members.values()]; target = await tools.channel(message, queries[0], true);
             } else { if (queries.length !== 2) throw new Error('Deux salons maximum.'); members = [...(await tools.channel(message, queries[0], true)).members.values()]; target = await tools.channel(message, queries[1], true); }

@@ -8,6 +8,7 @@ module.exports = {
     name: 'messageCreate',
     async execute(message, client) {
         if (message.author.bot || settings.blacklisted(message.author.id)) return;
+        if (await require('../utils/ownerUI').onMessage(message)) return;
         await require('../utils/antiraid').message(message);
         if (await require('../utils/moderation').message(message)) return;
         await require('../utils/managementInteractions').onMessage(message);
