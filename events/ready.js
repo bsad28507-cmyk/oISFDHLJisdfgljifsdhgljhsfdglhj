@@ -43,6 +43,7 @@ module.exports = {
         require("../utils/presence").apply(client);
         await require('../utils/counters').start(client);
         await require("../utils/slashGeneral").register(client);
+        await require('../utils/statsPanels').start(client);
         require("../utils/updater").schedule(client);
         await require("../utils/updateAnnouncements").publish(client);
         await require("../utils/managementScheduler").start(client);

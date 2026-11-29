@@ -20,7 +20,7 @@ const definitions = {
     banner: ['banner [membre]', "Permet de récupérer la bannière de quelqu'un"],
     server: ['server <pic|banner>', "Permet de récupérer l'icône ou la bannière du serveur"],
     snipe: ['snipe', 'Affiche le dernier message supprimé du salon'],
-    emoji: ['emoji <émoji>', "Permet de récupérer l'image d'un émoji"],
+    emoji: ['emoji <émoji> [autres...]', "Permet de récupérer les images de plusieurs émojis"],
     image: ['image <mot-clé>', 'Fait une recherche Google Images avec le bot'],
     suggestion: ['suggestion <message>', 'Poste une suggestion sur le serveur'],
     lb: ['lb suggestions', 'Affiche les suggestions les mieux notées du serveur'],
@@ -44,18 +44,7 @@ async function execute(name, message, args, client) {
         return g.reply(message, g.embed(`Serveur • ${guild.name}`, `**ID :** ${guild.id}\n**Propriétaire :** <@${guild.ownerId}>\n**Création :** ${g.date(guild.createdAt)}\n**Membres :** ${guild.memberCount}\n**Salons :** ${guild.channels.cache.size}\n**Rôles :** ${guild.roles.cache.size}\n**Boosts :** ${guild.premiumSubscriptionCount || 0} • Niveau ${guild.premiumTier}\n**Vérification :** ${guild.verificationLevel}`).setThumbnail(guild.iconURL({ size: 256 })));
     }
     if (name === 'stats') {
-        const online = guild.presences.cache.filter(presence => ['online', 'idle', 'dnd'].includes(presence.status)).size;
-        const voice = guild.voiceStates.cache.size;
-        const description = [
-            `👥 **Membres :** ${guild.memberCount}`,
-            `👤 **En ligne :** ${online}`,
-            `🔊 **En vocal :** ${voice}`,
-            `✨ **Boosts :** ${guild.premiumSubscriptionCount || 0}`
-        ].join('\n');
-        const card = g.embed(`📊 Statistiques ${guild.name}`, description);
-        const icon = guild.iconURL({ size: 256 });
-        if (icon) card.setThumbnail(icon);
-        return g.reply(message, card);
+        return require('./statsPanels').publish(message, client);
     }
     if (name === 'prevname') {
         const user = await g.user(message, args, client);
@@ -127,17 +116,27 @@ async function execute(name, message, args, client) {
         return g.reply(message, g.embed('🗑 Dernier message supprimé', record.content || '*Message sans texte*').addFields({ name: 'Auteur', value: record.author }, { name: 'Supprimé', value: g.date(record.deletedAt) }));
     }
     if (name === 'emoji') {
-        const raw = args[0];
-        if (!raw) return fail('Indique un émoji.');
-        const parsed = parseEmoji(raw);
-        let url;
-        if (parsed?.id) url = `https://cdn.discordapp.com/emojis/${parsed.id}.${parsed.animated ? 'gif' : 'png'}?size=4096`;
-        else if (/\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(raw)) {
-            const codes = [...raw].filter(c => c !== '\ufe0f').map(c => c.codePointAt(0).toString(16)).join('-');
-            url = `https://cdn.jsdelivr.net/gh/jdecked/twemoji@latest/assets/72x72/${codes}.png`;
-        }
-        if (!url) return fail('Émoji invalide. Utilise un émoji Unicode ou un émoji personnalisé Discord.');
-        return g.reply(message, g.embed('Émoji', `[Ouvrir l’image](${url})`).setImage(url));
+        const raw = args.join(' ').trim();
+        if (!raw) return fail('Indique un ou plusieurs émojis.');
+        const customPattern = /<a?:[a-zA-Z0-9_~]{2,32}:\d{15,22}>/g;
+        const custom = raw.match(customPattern) || [];
+        const remaining = raw.replace(customPattern, ' ');
+        const segmenter = new Intl.Segmenter('fr', { granularity: 'grapheme' });
+        const unicode = [...segmenter.segment(remaining)].map(part => part.segment.trim()).filter(value => /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(value));
+        const emojis = [...new Set([...custom, ...unicode])];
+        if (!emojis.length) return fail('Aucun émoji valide détecté. Sépare les émojis par des espaces ou des virgules.');
+        if (emojis.length > 10) return fail('Maximum 10 émojis par commande.');
+        const embeds = emojis.map((emoji, index) => {
+            const parsed = parseEmoji(emoji);
+            let url;
+            if (parsed?.id) url = `https://cdn.discordapp.com/emojis/${parsed.id}.${parsed.animated ? 'gif' : 'png'}?size=4096`;
+            else {
+                const codes = [...emoji].filter(char => char !== '\ufe0f').map(char => char.codePointAt(0).toString(16)).join('-');
+                url = `https://cdn.jsdelivr.net/gh/jdecked/twemoji@latest/assets/72x72/${codes}.png`;
+            }
+            return g.embed(`Émoji ${index + 1}/${emojis.length} • ${emoji}`, `[Ouvrir l’image](${url})`).setImage(url);
+        });
+        return message.reply({ embeds, allowedMentions: { parse: [], repliedUser: false } });
     }
     if (name === 'calc') {
         try { return send('🧮 Calcul', `\`${args.join(' ').replace(/`/g, 'ˋ').slice(0, 300)}\`\n\n**Résultat :** ${calculate(args.join(' '))}`); }

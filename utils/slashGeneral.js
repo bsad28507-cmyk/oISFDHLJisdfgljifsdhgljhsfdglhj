@@ -7,7 +7,7 @@ const options = {
     user: [['User', 'membre', 'Utilisateur à consulter', false]], member: [['User', 'membre', 'Membre à consulter', false]],
     prevname: [['User', 'membre', 'Utilisateur à consulter', false]],
     pic: [['User', 'membre', 'Utilisateur dont afficher l’avatar', false]], banner: [['User', 'membre', 'Utilisateur dont afficher la bannière', false]],
-    emoji: [['String', 'emoji', 'Émoji Unicode ou personnalisé', true, 100]],
+    emoji: [['String', 'emoji', 'Un ou plusieurs émojis Unicode ou personnalisés', true, 100]],
     image: [['String', 'mot-cle', 'Recherche Google Images', true, 500]],
     wiki: [['String', 'mot-cle', 'Recherche Wikipedia', true, 500]],
     suggestion: [['String', 'message', 'Texte de la suggestion', true, 2000]],
