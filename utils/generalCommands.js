@@ -9,6 +9,7 @@ const definitions = {
     boosters: ['boosters', 'Affiche la liste des membres boostant le serveur'],
     rolemembers: ['rolemembers <rôle>', 'Affiche la liste des membres ayant un rôle précis'],
     serverinfo: ['serverinfo', 'Affiche les informations relatives au serveur'],
+    stats: ['stats', 'Affiche les statistiques du serveur : membres, membres en ligne, vocal et boosts'],
     vocinfo: ['vocinfo', "Affiche les informations relatives à l'activité vocale du serveur"],
     role: ['role <rôle>', 'Affiche les informations relatives à un rôle'],
     channel: ['channel [salon]', 'Affiche les informations relatives à un salon'],
@@ -40,6 +41,20 @@ async function execute(name, message, args, client) {
     }
     if (name === 'serverinfo') {
         return g.reply(message, g.embed(`Serveur • ${guild.name}`, `**ID :** ${guild.id}\n**Propriétaire :** <@${guild.ownerId}>\n**Création :** ${g.date(guild.createdAt)}\n**Membres :** ${guild.memberCount}\n**Salons :** ${guild.channels.cache.size}\n**Rôles :** ${guild.roles.cache.size}\n**Boosts :** ${guild.premiumSubscriptionCount || 0} • Niveau ${guild.premiumTier}\n**Vérification :** ${guild.verificationLevel}`).setThumbnail(guild.iconURL({ size: 256 })));
+    }
+    if (name === 'stats') {
+        const online = guild.presences.cache.filter(presence => ['online', 'idle', 'dnd'].includes(presence.status)).size;
+        const voice = guild.voiceStates.cache.size;
+        const description = [
+            `👥 **Membres :** ${guild.memberCount}`,
+            `👤 **En ligne :** ${online}`,
+            `🔊 **En vocal :** ${voice}`,
+            `✨ **Boosts :** ${guild.premiumSubscriptionCount || 0}`
+        ].join('\n');
+        const card = g.embed(`📊 Statistiques ${guild.name}`, description);
+        const icon = guild.iconURL({ size: 256 });
+        if (icon) card.setThumbnail(icon);
+        return g.reply(message, card);
     }
     if (name === 'vocinfo') {
         const channels = guild.channels.cache.filter(c => [g.ChannelType.GuildVoice, g.ChannelType.GuildStageVoice].includes(c.type));
