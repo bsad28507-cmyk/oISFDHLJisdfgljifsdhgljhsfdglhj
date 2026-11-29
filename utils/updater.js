@@ -6,6 +6,15 @@ const run = promisify(execFile);
 const root = path.join(__dirname, '..');
 const repository = 'https://github.com/bsad28507-cmyk/oISFDHLJisdfgljifsdhgljhsfdglhj.git';
 let running = false;
+function requestManagedBotUpdate(commit, deferred = false) {
+    if (!fs.existsSync(path.join(root, 'manager', 'supervisor.js'))) return false;
+    const runtime = path.join(root, 'manager', 'runtime');
+    fs.mkdirSync(runtime, { recursive: true });
+    const file = path.join(runtime, 'source-update.json'), temporary = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(temporary, JSON.stringify({ commit, deferred, requestedAt: Date.now() }));
+    fs.renameSync(temporary, file);
+    return true;
+}
 function gitRuntime() {
     const candidates = [process.env.PROTECT_GIT_PATH];
     if (process.platform === 'win32') {
@@ -53,8 +62,22 @@ async function update(client) {
         const before = await git(['rev-parse', 'HEAD']);
         await git(['merge', '--ff-only', upstream]);
         const after = await git(['rev-parse', 'HEAD']);
+        let managedSync = '', dependenciesChanged = false;
+        if (before !== after) {
+            const changedFiles = await git(['diff', '--name-only', before, after]);
+            dependenciesChanged = changedFiles.split(/\r?\n/).some(file => ['package.json', 'package-lock.json'].includes(file));
+            try {
+                const queued = requestManagedBotUpdate(after, dependenciesChanged);
+                managedSync = dependenciesChanged
+                    ? ' Les bots personnels seront synchronisés après npm install et le redémarrage de Protect.'
+                    : queued ? ' Protect Gestion synchronisera et relancera les bots personnels automatiquement.' : '';
+            } catch (error) {
+                console.error('Synchronisation des bots personnels :', error.message);
+                managedSync = ' La synchronisation automatique des bots personnels a échoué ; redémarre Protect Gestion pour les resynchroniser.';
+            }
+        }
         if (before !== after && client) await require('./updateAnnouncements').publish(client);
-        return before === after ? 'Protect est déjà à jour.' : `Mise à jour installée depuis ${upstream} (${after.slice(0, 7)}). Redémarre le bot pour activer le nouveau code. Si les dépendances ont changé, lance npm install avant le redémarrage.`;
+        return before === after ? 'Protect est déjà à jour.' : `Mise à jour installée depuis ${upstream} (${after.slice(0, 7)}). Redémarre le bot principal pour activer son nouveau code.${managedSync}${dependenciesChanged ? ' Lance npm install avant ce redémarrage.' : ''}`;
     } catch (error) {
         if (error.code === 'ENOENT') throw new Error('Git est introuvable. Installe Git pour utiliser les mises à jour.');
         if (String(error.stderr || '').includes('not a git repository')) throw new Error('Ce dossier n’est pas un dépôt Git. Un dépôt de mise à jour doit être configuré avant utilisation.');

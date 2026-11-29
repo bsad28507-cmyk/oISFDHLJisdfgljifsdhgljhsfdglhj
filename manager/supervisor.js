@@ -2,18 +2,29 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { fork } = require('node:child_process');
 const sourceFiles = ['index.js', 'package.json', 'package-lock.json'];
-const dataAssets = ['data/changelogs.json', 'data/lang/fr.json', 'data/lang/en.json'];
+const dataAssets = ['data/lang/fr.json', 'data/lang/en.json'];
 function prepare(source, runtime, record) {
     if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(record.id) || !/^\d{15,22}$/.test(record.ownerId)) throw new Error('Identité de location invalide.');
-    const folder = path.join(runtime, 'instances', record.id);
+    const instancesRoot = path.resolve(runtime, 'instances');
+    const folder = path.resolve(instancesRoot, record.id);
+    if (!folder.startsWith(`${instancesRoot}${path.sep}`)) throw new Error('Dossier de location invalide.');
     fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
-    // Une copie neuve n’inclut jamais les données, tokens ni le Git du propriétaire.
-    if (!fs.existsSync(path.join(folder, '.source-ready'))) {
-        for (const file of sourceFiles) fs.copyFileSync(path.join(source, file), path.join(folder, file));
-        for (const dir of ['commands', 'events', 'utils']) fs.cpSync(path.join(source, dir), path.join(folder, dir), { recursive: true, dereference: false });
+    // À chaque lancement, actualise le code géré sans toucher aux données de la location.
+    for (const file of sourceFiles) {
+        const from = path.join(source, file), to = path.join(folder, file);
+        if (!fs.existsSync(from)) throw new Error(`Fichier source manquant : ${file}`);
+        fs.copyFileSync(from, to);
     }
-    // Répare aussi les anciennes copies déjà marquées comme prêtes.
-    // Seuls les fichiers statiques sont copiés, jamais les données du propriétaire.
+    for (const dir of ['commands', 'events', 'utils']) {
+        const from = path.join(source, dir), to = path.join(folder, dir);
+        if (!fs.existsSync(from)) throw new Error(`Dossier source manquant : ${dir}`);
+        fs.rmSync(to, { recursive: true, force: true });
+        fs.cpSync(from, to, { recursive: true, dereference: false });
+    }
+    const changelogTarget = path.join(folder, 'data/changelogs.json');
+    fs.mkdirSync(path.dirname(changelogTarget), { recursive: true, mode: 0o700 });
+    fs.copyFileSync(path.join(source, 'data/changelogs.json'), changelogTarget);
+    // Les ressources manquantes sont restaurées, sans écraser les fichiers de langue personnalisés.
     for (const asset of dataAssets) {
         const target = path.join(folder, asset);
         if (!fs.existsSync(target)) {
@@ -30,7 +41,7 @@ class Supervisor {
     constructor(store, source, runtime, notify, spawn = fork, now = Date.now, log = console.log) {
         Object.assign(this, { store, source, runtime, notify, spawn, now, log });
         this.children = new Map(); this.stopping = false; this.busy = false;
-        this.removing = new Map();
+        this.removing = new Map(); this.updating = new Set(); this.appliedSourceVersion = null;
     }
     repairFailedInstances() {
         for (const record of Object.values(this.store.read())) {
@@ -90,6 +101,10 @@ class Supervisor {
         const failed = () => {
             if (this.children.get(record.id) !== child) return;
             this.children.delete(record.id);
+            if (this.updating.has(record.id)) {
+                this.log(`🔄 ${label} : redémarrage pour appliquer la mise à jour du code.`);
+                return;
+            }
             const current = this.store.read()[record.id];
             this.log(`🔴 ${label} : HORS LIGNE (${this.stopping ? 'arrêt du gestionnaire' : current?.expiresAt <= this.now() ? 'location expirée' : 'processus arrêté'}).`);
             if (this.stopping) return;
@@ -102,11 +117,47 @@ class Supervisor {
         };
         child.on('error', failed); child.on('exit', failed);
     }
+    async syncInstances(commit) {
+        let restarted = 0;
+        for (const snapshot of Object.values(this.store.read())) {
+            if (this.stopping) break;
+            const record = this.store.read()[snapshot.id];
+            if (!record || record.state !== 'active' || !record.tokenCipher || record.expiresAt <= this.now()) continue;
+            if (this.children.has(record.id)) {
+                this.updating.add(record.id);
+                try { await this.stop(record.id); }
+                catch (error) { this.log(`🔴 Bot client ${record.botId} : arrêt avant mise à jour impossible — ${error.message}`); }
+                finally { this.updating.delete(record.id); }
+            }
+            const latest = this.store.read()[record.id];
+            if (!latest || latest.state !== 'active' || latest.expiresAt <= this.now()) continue;
+            try {
+                this.store.mutate(all => { if (all[record.id]?.state === 'active') { all[record.id].retries = 0; delete all[record.id].retryAt; } });
+                this.launch(latest);
+                restarted++;
+            } catch (error) {
+                this.store.mutate(all => { if (all[record.id]?.state === 'active') { all[record.id].retries = 0; all[record.id].retryAt = this.now() + 60000; } });
+                this.log(`🔴 Bot client ${record.botId} : synchronisation impossible — ${error.message}`);
+            }
+        }
+        this.log(`✅ Code ${String(commit).slice(0, 7)} synchronisé : ${restarted} bot(s) personnel(s) relancé(s).`);
+    }
+    readSourceUpdate() {
+        try {
+            const request = JSON.parse(fs.readFileSync(path.join(this.runtime, 'source-update.json'), 'utf8'));
+            return request && request.deferred !== true && /^[\da-f]{7,64}$/i.test(request.commit) ? request : null;
+        } catch { return null; }
+    }
     async tick() {
         if (this.busy || this.stopping) return;
         this.busy = true;
         const notices = [];
         try {
+            const request = this.readSourceUpdate();
+            if (request && request.commit !== this.appliedSourceVersion) {
+                await this.syncInstances(request.commit);
+                this.appliedSourceVersion = request.commit;
+            }
             for (const snapshot of Object.values(this.store.read())) {
                 if (this.stopping) break;
                 const record = this.store.read()[snapshot.id];
