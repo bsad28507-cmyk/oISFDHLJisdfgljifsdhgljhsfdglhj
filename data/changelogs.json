@@ -1,4 +1,5 @@
 [
+  { "version": "1.10.9", "date": "2026-11-29", "changes": ["Refonte de +ticket settings en menu interactif : catégories personnalisées, choix du salon de création, panneau à texte personnalisé, rôle staff et salon de logs configurables sans formulaire.", "Le panneau public permet aux membres de choisir la catégorie voulue avant la création de leur ticket privé."] },
   { "version": "1.10.8", "date": "2026-11-29", "changes": ["Configuration de updatebot et du script de réparation vers le nouveau dépôt GitHub ; migration automatique depuis les anciens dépôts Protect."] },
   { "version": "1.10.7", "date": "2026-11-29", "changes": ["Ajout de +stats et /stats avec un embed affichant le nombre de membres, les membres présents, les membres en vocal et les boosts du serveur."] },
   { "version": "1.10.6", "date": "2026-10-08", "changes": ["Ajout de counter dans Gestion du serveur : catégorie et compteurs vocaux des membres, membres actifs et membres en vocal, actualisés automatiquement."] },

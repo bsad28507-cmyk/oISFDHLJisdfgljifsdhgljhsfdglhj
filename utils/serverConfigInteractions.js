@@ -39,6 +39,7 @@ async function handle(interaction) {
     }
     if (!interaction.customId?.startsWith('cfg:')) return false;
     if (!interaction.guild || settings.blacklisted(interaction.user.id)) { await interaction.reply({ content: 'Accès refusé.', flags: MessageFlags.Ephemeral }); return true; }
+    if (interaction.customId.startsWith('cfg:ticketcfg:')) return require('./ticketSetup').handle(interaction);
     const [, action, id] = interaction.customId.split(':');
     if (interaction.isStringSelectMenu?.() && action === 'roles') {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
@@ -51,7 +52,7 @@ async function handle(interaction) {
         if (add.length) await member.roles.add(add, 'Menu de rôles');
         await interaction.editReply('Rôles mis à jour.'); return true;
     }
-    if (interaction.isButton() && action === 'ticket-open') {
+    if ((interaction.isButton() || interaction.isStringSelectMenu?.()) && action === 'ticket-open') {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         const key = `${interaction.guildId}:${interaction.user.id}`;
         if (locks.has(key)) { await interaction.editReply('Création déjà en cours.'); return true; }
@@ -59,14 +60,24 @@ async function handle(interaction) {
         try {
             const state = store.get(interaction.guildId), config = state.tickets;
             if (!config.enabled) throw new Error('Tickets désactivés.');
+            const selectedId = interaction.isStringSelectMenu?.() ? interaction.values?.[0] : null;
+            const categories = Array.isArray(config.categories) ? config.categories : [];
+            const category = selectedId ? categories.find(item => item.id === selectedId) : categories[0];
+            if (selectedId && !category) throw new Error('Catégorie de ticket invalide. Relance le panneau.');
+            const parentId = category?.parentCategoryId || config.categoryId;
+            const parent = parentId ? await interaction.guild.channels.fetch(parentId).catch(() => null) : null;
+            if (!parent || parent.type !== ChannelType.GuildCategory) throw new Error('La catégorie Discord de création est introuvable. Contacte le staff.');
             const existing = Object.entries(state.openTickets).find(([, record]) => record.ownerId === interaction.user.id);
             if (existing && await interaction.guild.channels.fetch(existing[0]).catch(() => null)) { await interaction.editReply(`Tu as déjà un ticket : <#${existing[0]}>.`); return true; }
             const overwrites = [{ id: interaction.guildId, deny: [P.ViewChannel] }, { id: interaction.guild.client.user.id, allow: [P.ViewChannel, P.SendMessages, P.ManageChannels] }, { id: interaction.user.id, allow: [P.ViewChannel, P.SendMessages, P.ReadMessageHistory] }];
             if (config.staffRoleId) overwrites.push({ id: config.staffRoleId, allow: [P.ViewChannel, P.SendMessages, P.ReadMessageHistory] });
-            const channel = await interaction.guild.channels.create({ name: `ticket-${interaction.user.id}`, type: ChannelType.GuildText, parent: config.categoryId, permissionOverwrites: overwrites, reason: 'Ticket demandé par un membre' });
+            const slug = String(category?.name || 'ticket').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 28) || 'ticket';
+            const channelName = `${slug}-${interaction.user.username}`.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '').slice(0, 95) || `ticket-${interaction.user.id}`;
+            const channel = await interaction.guild.channels.create({ name: channelName, type: ChannelType.GuildText, parent: parent.id, permissionOverwrites: overwrites, reason: `Ticket ${category?.name || 'support'} demandé par un membre` });
             try {
-                store.mutate(interaction.guildId, state => { if (existing) delete state.openTickets[existing[0]]; state.openTickets[channel.id] = { ownerId: interaction.user.id, claimedBy: null, createdAt: Date.now() }; });
-                await channel.send({ embeds: [g.embed('🎫 Ticket ouvert', `Bonjour <@${interaction.user.id}>. Décris ta demande ici.`)], components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('cfg:ticket-close').setLabel('Fermer').setStyle(ButtonStyle.Danger))], allowedMentions: { parse: [], users: [interaction.user.id] } });
+                store.mutate(interaction.guildId, state => { if (existing) delete state.openTickets[existing[0]]; state.openTickets[channel.id] = { ownerId: interaction.user.id, claimedBy: null, createdAt: Date.now(), categoryId: category?.id || null }; });
+                const welcome = String(category?.openingMessage || 'Bonjour {member}, décris ta demande ici.').replaceAll('{member}', `<@${interaction.user.id}>`).replaceAll('{server}', interaction.guild.name);
+                await channel.send({ embeds: [g.embed(category ? `🎫 ${category.name}` : '🎫 Ticket ouvert', welcome)], components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('cfg:ticket-close').setLabel('Fermer le ticket').setStyle(ButtonStyle.Danger))], allowedMentions: { parse: [], users: [interaction.user.id] } });
             } catch (error) { await channel.delete('Annulation ticket').catch(() => {}); store.mutate(interaction.guildId, state => { delete state.openTickets[channel.id]; }); throw error; }
             await interaction.editReply(`Ticket créé : <#${channel.id}>.`);
         } catch (error) { await interaction.editReply(`Création impossible : ${error.message}`); }
