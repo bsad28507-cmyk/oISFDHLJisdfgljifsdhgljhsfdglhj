@@ -107,10 +107,10 @@ function cancelWaiter(userId) {
     textWaiters.delete(userId);
     waiter.resolve({ cancelled: true });
 }
-async function waitForText(userId, prompt, channelId, field) {
+async function waitForText(userId, channelId, field) {
     return new Promise(resolve => {
-        const max = field.max || 500, multiple = max > 2000;
-        const waiter = { userId, promptId: prompt.id, channelId, parts: [], max, multiple, resolve, timer: null };
+        const max = Math.min(field.max || 500, 2000);
+        const waiter = { userId, channelId, max, resolve, timer: null };
         waiter.timer = setTimeout(() => {
             if (textWaiters.get(userId) === waiter) textWaiters.delete(userId);
             resolve({ timeout: true });
@@ -122,20 +122,15 @@ async function waitForText(userId, prompt, channelId, field) {
 async function onMessage(message) {
     if (message.author.bot) return false;
     const waiter = textWaiters.get(message.author.id);
-    if (!waiter || message.channelId !== waiter.channelId || message.reference?.messageId !== waiter.promptId) return false;
+    if (!waiter || message.channelId !== waiter.channelId) return false;
     const text = message.content.trim();
     if (text.toLowerCase() === 'annuler') {
         clearTimeout(waiter.timer); textWaiters.delete(waiter.userId); waiter.resolve({ cancelled: true }); return true;
     }
-    if (waiter.multiple && text.toLowerCase() === 'terminé') {
-        clearTimeout(waiter.timer); textWaiters.delete(waiter.userId); waiter.resolve({ value: waiter.parts.join('\n') }); return true;
-    }
-    const combined = [...waiter.parts, text].join('\n');
-    if (combined.length > waiter.max) {
+    if (text.length > waiter.max) {
         clearTimeout(waiter.timer); textWaiters.delete(waiter.userId); waiter.resolve({ error: `Maximum ${waiter.max} caractères.` }); return true;
     }
-    if (waiter.multiple) waiter.parts.push(text);
-    else { clearTimeout(waiter.timer); textWaiters.delete(waiter.userId); waiter.resolve({ value: text }); }
+    clearTimeout(waiter.timer); textWaiters.delete(waiter.userId); waiter.resolve({ value: text });
     return true;
 }
 async function handle(interaction) {
@@ -193,13 +188,13 @@ async function handle(interaction) {
         const index = Number(rawIndex), field = session.fields[index];
         if (!field) { await interaction.followUp({ content: 'Réglage introuvable.', flags: MessageFlags.Ephemeral }); return true; }
         if (textWaiters.has(interaction.user.id)) { await interaction.followUp({ content: 'Termine d’abord la saisie déjà ouverte dans le salon.', flags: MessageFlags.Ephemeral }); return true; }
-        session.current = index; session.waiting = index; session.notice = 'Réponds directement au message du bot dans ce salon. La saisie expire après 3 minutes.';
+        session.current = index; session.waiting = index; session.notice = 'Envoie simplement ta valeur dans ce salon, sans répondre au message du bot. La saisie expire après 3 minutes.';
         await interaction.editReply(render(session));
         try {
-            const channel = interaction.channel, max = field.max || 500;
+            const channel = interaction.channel, max = Math.min(field.max || 500, 2000);
             if (!channel?.isTextBased()) throw new Error('Impossible d’écrire dans le salon de la commande.');
-            const prompt = await channel.send(`✏️ **${field.label}**\nRéponds directement à ce message avec ta valeur.${max > 2000 ? ' Pour un texte long, envoie plusieurs réponses à ce message puis écris « terminé ».' : ''} Envoie « annuler » pour garder la valeur actuelle.`);
-            const result = await waitForText(interaction.user.id, prompt, channel.id, field);
+            await channel.send(`✏️ **${field.label}**\nEnvoie ta valeur dans ce salon : le prochain message que tu envoies sera utilisé. Pas besoin de répondre à ce message. Maximum ${max} caractères. Envoie « annuler » pour garder la valeur actuelle.`);
+            const result = await waitForText(interaction.user.id, channel.id, field);
             if (session.saving || sessions.get(session.key) !== session) return true;
             if (result.value !== undefined) { session.values[field.id] = result.value.trim(); session.notice = 'Valeur enregistrée dans le menu.'; }
             else if (result.error) session.notice = `❌ ${result.error}`;

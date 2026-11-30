@@ -81,9 +81,12 @@ async function execute(name, message, args, client) {
         return send(winners.length ? `🎉 Gagnant : <@${winners[0]}>\n[Message du tirage](${target.url})` : 'Aucun participant humain ayant réagi à ce message. Réponds au message du tirage avec choose.');
     }
     if (name === 'embed') return form('Générateur d’embed', [
-        { id: 'title', label: 'Titre', max: 256 }, { id: 'description', label: 'Description', required: true, max: 3500, paragraph: true }, { id: 'color', label: 'Couleur #HEX (vide = thème)' }, { id: 'image', label: 'Image : URL (facultatif)' }, { id: 'channel', label: 'Salon : ID/nom (vide = ici)' }
+        { id: 'title', label: 'Titre', max: 256 }, { id: 'description', label: 'Description', required: true, max: 2000, paragraph: true }, { id: 'color', label: 'Couleur #HEX (vide = thème)' }, { id: 'image', label: 'Image : URL (facultatif)' }, { id: 'channel', label: 'Salon : ID/nom (vide = ici)' }
     ], async values => {
-        const embed = g.embed(values.title || 'Protect', values.description);
+        const description = String(values.description || '').trim();
+        if (!description) throw new Error('La description de l’embed est obligatoire.');
+        const embed = g.embed(values.title || 'Protect', description);
+        embed.setDescription(description.slice(0, 4096));
         if (values.color) { if (!/^#[a-f0-9]{6}$/i.test(values.color)) throw new Error('Couleur invalide. Exemple : #ED1515.'); embed.setColor(parseInt(values.color.slice(1), 16)); }
         if (values.image) embed.setImage(tools.url(values.image));
         const channel = await tools.channel(message, values.channel);
