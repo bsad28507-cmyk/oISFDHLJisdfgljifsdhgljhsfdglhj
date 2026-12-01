@@ -8,7 +8,7 @@ function read() {
     if (!data || typeof data !== 'object' || !data.guilds || Array.isArray(data.guilds)) throw new Error('server-config.json invalide');
     return data;
 }
-function mergeState(id, data) { const base = defaults(), saved = data.guilds[id] || {}; return { ...base, ...saved, tickets: { ...base.tickets, ...(saved.tickets || {}), categories: Array.isArray(saved.tickets?.categories) ? saved.tickets.categories : base.tickets.categories } }; }
+function mergeState(id, data) { const base = defaults(), saved = data.guilds[id] || {}; return { ...base, ...saved, joins: { ...base.joins, ...(saved.joins && typeof saved.joins === 'object' ? saved.joins : {}) }, leaves: { ...base.leaves, ...(saved.leaves && typeof saved.leaves === 'object' ? saved.leaves : {}) }, tickets: { ...base.tickets, ...(saved.tickets || {}), categories: Array.isArray(saved.tickets?.categories) ? saved.tickets.categories : base.tickets.categories } }; }
 function get(id) { return mergeState(id, read()); }
 function write(data) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(`${file}.tmp`, JSON.stringify(data, null, 2)); fs.renameSync(`${file}.tmp`, file); }
 function mutate(id, action) { const data = read(), state = mergeState(id, data); action(state, data); data.guilds[id] = state; write(data); return state; }

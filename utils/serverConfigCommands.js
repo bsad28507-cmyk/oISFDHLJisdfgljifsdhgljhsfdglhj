@@ -1,4 +1,4 @@
-const { ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, ChannelType } = require('discord.js');
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, ChannelType, PermissionFlagsBits: P } = require('discord.js');
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs'), path = require('node:path');
 const g = require('./general'), tools = require('./managementTools'), store = require('./serverConfigStore'), ui = require('./ownerUI');
@@ -68,7 +68,22 @@ async function execute(name,message,args,client,ownerOnly=false) {
  if(name==='rolemenu'){const entry=Object.entries(config.roleMenus).find(([id,r])=>id===args[0]||r.messageId===args[0]);if(args[0]&&!entry)throw new Error('Menu introuvable.');return form('Menu de rôles',[field('title','Titre',entry?.[1].title,true),field('roles','Rôles séparés par ,,','',true),field('channel','Salon (vide = ici)',entry?.[1].channelId)],async v=>{const roles=[];for(const q of v.roles.split(',,').map(x=>x.trim()).filter(Boolean)){const r=await tools.role(message,q);if(!interactions.safeRole(r,guild))throw new Error('Les rôles dangereux sont interdits.');if(!roles.some(x=>x.id===r.id))roles.push(r);}if(!roles.length||roles.length>25)throw new Error('Entre 1 et 25 rôles.');const id=entry?.[0]||randomUUID(),c=await tools.channel(message,v.channel);const payload={embeds:[g.embed(v.title,'Choisis tes rôles dans le menu.')],components:[new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId(`cfg:roles:${id}`).setMinValues(0).setMaxValues(roles.length).addOptions(roles.map(r=>({label:r.name.slice(0,100),value:r.id}))))]};const sent=entry?await(await c.messages.fetch(entry[1].messageId)).edit(payload):await c.send(payload);store.mutate(guild.id,s=>{s.roleMenus[id]={title:v.title,roleIds:roles.map(r=>r.id),channelId:c.id,messageId:sent.id};});});}
  if(name==='ticket')return require('./ticketSetup').open(message);
  if(name==='tempvoc')return form('Vocaux temporaires',[field('enabled','Activer : on/off',config.tempVoice.enabled?'on':'off',true),field('hub','Vocal de création',config.tempVoice.hubId,true),field('category','Catégorie',config.tempVoice.categoryId,true)],async v=>{const hub=await tools.channel(message,v.hub,true),category=await tools.channel(message,v.category);if(category.type!==ChannelType.GuildCategory)throw new Error('Catégorie requise.');store.mutate(guild.id,s=>{s.tempVoice={enabled:on(v.enabled),hubId:hub.id,categoryId:category.id};});});
- if(['join','leave'].includes(name)) {const key=name==='join'?'joins':'leaves';return form('Messages de '+(name==='join'?'bienvenue':'départ'),[field('enabled','Activer : on/off',config[key].enabled?'on':'off',true),field('channel','Salon',config[key].channelId),{...field('message','Message : {member}, {user}, {server}',config[key].message,true),paragraph:true,max:2000},...(name==='join'?[field('role','Rôle automatique (facultatif)',config[key].roleId)]:[])],async v=>{const c=await tools.channel(message,v.channel),r=v.role?await tools.role(message,v.role):null;if(!c.isTextBased()||r&&!interactions.safeRole(r,guild))throw new Error('Salon ou rôle incompatible.');store.mutate(guild.id,s=>{s[key]={enabled:on(v.enabled),channelId:c.id,message:v.message,roleId:r?.id||null};});});}
+ if(['join','leave'].includes(name)) {
+  const key=name==='join'?'joins':'leaves';
+  return form('Messages de '+(name==='join'?'bienvenue':'départ'),[
+   field('enabled','Activer : on/off',config[key].enabled?'on':'off',true),
+   field('channel','Salon',config[key].channelId),
+   {...field('message','Message : {member}, {user}, {server}',config[key].message,true),paragraph:true,max:2000},
+   ...(name==='join'?[field('role','Rôle automatique (facultatif)',config[key].roleId)]:[])
+  ],async v=>{
+   const c=await tools.channel(message,v.channel),text=String(v.message||'').trim(),r=name==='join'&&v.role?await tools.role(message,v.role):null;
+   const me=guild.members.me||await guild.members.fetchMe();
+   if(!c.isTextBased()||!c.permissionsFor(me)?.has([P.ViewChannel,P.SendMessages]))throw new Error('Choisis un salon textuel où le bot peut voir et envoyer des messages.');
+   if(!text)throw new Error('Le message de bienvenue/départ est obligatoire.');
+   if(r&&!interactions.safeRole(r,guild))throw new Error('Le rôle automatique est dangereux ou ne peut pas être attribué.');
+   store.mutate(guild.id,s=>{s[key]={...s[key],enabled:on(v.enabled),channelId:c.id,message:text,roleId:r?.id||null};});
+  });
+ }
  if(name==='soutien')return form('Rôle de soutien',[field('enabled','Activer : on/off',config.soutien.enabled?'on':'off',true),field('role','Rôle',config.soutien.roleId,true),field('text','Texte dans le statut',config.soutien.text,true)],async v=>{const r=await tools.role(message,v.role);if(!interactions.safeRole(r,guild))throw new Error('Rôle dangereux interdit.');store.mutate(guild.id,s=>{s.soutien={enabled:on(v.enabled),roleId:r.id,text:v.text};});for(const p of guild.presences.cache.values())await require('./serverConfigRuntime').soutien(p);});
  if(name==='twitch')return form('Alertes Twitch',[field('enabled','Activer : on/off',config.twitch.enabled?'on':'off',true),field('channel','Salon',config.twitch.channelId,true),field('users','Identifiants Twitch séparés par ,,',config.twitch.usernames.join(',,'),true)],async v=>{const enabled=on(v.enabled),users=[...new Set(v.users.toLowerCase().split(',,').map(x=>x.trim()).filter(Boolean))];if(!users.length||users.length>100||users.some(x=>!/^\w{1,25}$/.test(x)))throw new Error('Identifiants Twitch invalides (maximum 100).');if(enabled)await require('./twitchAlerts').streams(users);const c=await tools.channel(message,v.channel);if(!c.isTextBased())throw new Error('Salon textuel requis.');store.mutate(guild.id,s=>{s.twitch={enabled,channelId:c.id,usernames:users,liveIds:{}};});});
  if(name==='modmail') {
