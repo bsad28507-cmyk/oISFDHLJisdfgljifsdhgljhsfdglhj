@@ -73,7 +73,7 @@ async function execute(name,message,args,client,ownerOnly=false) {
   return form('Messages de '+(name==='join'?'bienvenue':'départ'),[
    field('enabled','Activer : on/off',config[key].enabled?'on':'off',true),
    field('channel','Salon',config[key].channelId),
-   {...field('message','Message : {member}, {user}, {server}',config[key].message,true),paragraph:true,max:2000},
+   {...field('message','Message : {member}, {user}, {server}, {count}',config[key].message,true),paragraph:true,max:2000},
    ...(name==='join'?[field('role','Rôle automatique (facultatif)',config[key].roleId)]:[])
   ],async v=>{
    const c=await tools.channel(message,v.channel),text=String(v.message||'').trim(),r=name==='join'&&v.role?await tools.role(message,v.role):null;

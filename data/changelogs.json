@@ -1,4 +1,5 @@
 [
+  { "version": "1.10.17", "date": "2026-12-01", "changes": ["Les réglages join/leave indiquent maintenant le placeholder {count} pour afficher le nombre total de membres dans les messages."] },
   { "version": "1.10.16", "date": "2026-12-01", "changes": ["Les réglages join/leave conservent leurs valeurs par défaut même avec une ancienne configuration partielle ; le salon et ses permissions sont validés avant l’enregistrement.", "Correction de la saisie directe des valeurs dans les menus de configuration et de la description de +embed."] },
   { "version": "1.10.15", "date": "2026-11-29", "changes": ["+emoji accepte jusqu’à 10 émojis en une commande.", "+stats publie un panneau persistant actualisé automatiquement toutes les 5 minutes avec les comptes récents de Discord."] },
   { "version": "1.10.14", "date": "2026-11-29", "changes": ["Ajout de +prevname et /prevname : historique local des noms d’utilisateur, noms globaux et surnoms observés par Protect."] },
