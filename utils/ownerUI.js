@@ -2,6 +2,7 @@ const { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder, 
 const { randomUUID } = require('node:crypto');
 const settings = require('./settings');
 const g = require('./general');
+const configMessages = require('./configMessages');
 const sessions = new Map(), textWaiters = new Map();
 async function confirm(message, text, action, authorize = interaction => settings.isOwner(interaction.user.id)) {
     const key = randomUUID();
@@ -26,11 +27,12 @@ async function form(message, title, fields, action, authorize = interaction => s
     const key = randomUUID();
     const row = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`ui:form:${key}:open`).setLabel('Configurer avec le menu').setStyle(ButtonStyle.Primary));
     const sent = await message.reply({ embeds: [g.embed(title, 'Ouvre le menu pour choisir les salons, rôles et options. Les textes libres se saisissent directement dans ce salon, étape par étape.')], components: [row], allowedMentions: { parse: [] } });
-    const session = { key, title, fields, action, authorize, userId: message.author.id, guildId: message.guild?.id, values: Object.fromEntries(fields.map(field => [field.id, String(field.value ?? '').trim()])), current: 0, opened: false, initialMessage: sent, notice: '' };
+    const session = { key, title, fields, action, authorize, userId: message.author.id, guildId: message.guild?.id, values: Object.fromEntries(fields.map(field => [field.id, String(field.value ?? '').trim()])), current: 0, opened: false, messages: configMessages.create(message, sent), notice: '' };
     session.timer = setTimeout(() => {
         sessions.delete(key);
-        cancelWaiter(session.userId);
-        sent.edit({ components: [] }).catch(() => {});
+        cancelWaiter(session.userId, session.key);
+        void session.messages.clear();
+        if (session.dashboardInteraction) void configMessages.dismiss(session.dashboardInteraction);
     }, 15 * 60 * 1000);
     session.timer.unref?.();
     sessions.set(key, session);
@@ -100,17 +102,18 @@ function render(session) {
     return { embeds: [g.embed(`⚙️ ${session.title}`, description)], components: rows, allowedMentions: { parse: [] } };
 }
 function discard(session) { clearTimeout(session.timer); sessions.delete(session.key); }
-function cancelWaiter(userId) {
+function cancelWaiter(userId, sessionKey) {
     const waiter = textWaiters.get(userId);
-    if (!waiter) return;
+    if (!waiter || (sessionKey && waiter.session.key !== sessionKey)) return;
     clearTimeout(waiter.timer);
     textWaiters.delete(userId);
     waiter.resolve({ cancelled: true });
 }
-async function waitForText(userId, channelId, field) {
+async function waitForText(session, channelId, field) {
     return new Promise(resolve => {
         const max = Math.min(field.max || 500, 2000);
-        const waiter = { userId, channelId, max, resolve, timer: null };
+        const userId = session.userId;
+        const waiter = { userId, channelId, max, resolve, session, timer: null };
         waiter.timer = setTimeout(() => {
             if (textWaiters.get(userId) === waiter) textWaiters.delete(userId);
             resolve({ timeout: true });
@@ -123,6 +126,7 @@ async function onMessage(message) {
     if (message.author.bot) return false;
     const waiter = textWaiters.get(message.author.id);
     if (!waiter || message.channelId !== waiter.channelId) return false;
+    waiter.session.messages.track(message);
     const text = message.content.trim();
     if (text.toLowerCase() === 'annuler') {
         clearTimeout(waiter.timer); textWaiters.delete(waiter.userId); waiter.resolve({ cancelled: true }); return true;
@@ -153,6 +157,7 @@ async function handle(interaction) {
         session.opened = true;
         const sent = await interaction.editReply(render(session));
         session.dashboardMessageId = sent.id;
+        session.dashboardInteraction = interaction;
         return true;
     }
     if (action === 'field' && interaction.isStringSelectMenu()) {
@@ -193,8 +198,9 @@ async function handle(interaction) {
         try {
             const channel = interaction.channel, max = Math.min(field.max || 500, 2000);
             if (!channel?.isTextBased()) throw new Error('Impossible d’écrire dans le salon de la commande.');
-            await channel.send(`✏️ **${field.label}**\nEnvoie ta valeur dans ce salon : le prochain message que tu envoies sera utilisé. Pas besoin de répondre à ce message. Maximum ${max} caractères. Envoie « annuler » pour garder la valeur actuelle.`);
-            const result = await waitForText(interaction.user.id, channel.id, field);
+            session.messages.track(await channel.send(`✏️ **${field.label}**\nEnvoie ta valeur dans ce salon : le prochain message que tu envoies sera utilisé. Pas besoin de répondre à ce message. Maximum ${max} caractères. Envoie « annuler » pour garder la valeur actuelle.`));
+            if (sessions.get(session.key) !== session || session.saving) return true;
+            const result = await waitForText(session, channel.id, field);
             if (session.saving || sessions.get(session.key) !== session) return true;
             if (result.value !== undefined) { session.values[field.id] = result.value.trim(); session.notice = 'Valeur enregistrée dans le menu.'; }
             else if (result.error) session.notice = `❌ ${result.error}`;
@@ -213,13 +219,13 @@ async function handle(interaction) {
         }
         session.saving = true;
         session.waiting = null;
-        cancelWaiter(session.userId);
+        cancelWaiter(session.userId, session.key);
         try {
             if (!(await session.authorize(interaction))) throw new Error('Accès retiré.');
             await session.action(Object.fromEntries(session.fields.map(field => [field.id, session.values[field.id] || ''])));
             discard(session);
-            await session.initialMessage.edit({ components: [] }).catch(() => {});
-            await interaction.editReply({ content: '✅ Modification enregistrée.', embeds: [], components: [] });
+            await configMessages.dismiss(interaction, { content: '✅ Modification enregistrée.', embeds: [], components: [] });
+            await session.messages.clear();
         } catch (error) {
             session.saving = false;
             session.notice = `❌ ${error.message}`;
@@ -228,10 +234,10 @@ async function handle(interaction) {
         return true;
     }
     if (action === 'cancel' && interaction.isButton()) {
-        cancelWaiter(session.userId);
+        cancelWaiter(session.userId, session.key);
         discard(session);
-        await session.initialMessage.edit({ components: [] }).catch(() => {});
-        await interaction.editReply({ content: 'Configuration annulée.', embeds: [], components: [] }); return true;
+        await configMessages.dismiss(interaction, { content: 'Configuration annulée.', embeds: [], components: [] });
+        await session.messages.clear(); return true;
     }
     return false;
 }
