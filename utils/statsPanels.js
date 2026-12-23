@@ -32,7 +32,7 @@ async function embed(client, guild) {
         `*En stream :* **${streaming}**`,
         `*Boosts :* **${guild.premiumSubscriptionCount || 0}**`
     ].join('\n'));
-    card.setTitle(null);
+    card.setTitle(null).setColor(null);
     const botAvatar = client.user?.displayAvatarURL({ size: 64 });
     card.setAuthor({ name: `${guild.name} # Statistiques !`, ...(botAvatar ? { iconURL: botAvatar } : {}) });
     const thumbnail = client.user?.displayAvatarURL({ size: 256 }) || guild.iconURL({ size: 256 });
