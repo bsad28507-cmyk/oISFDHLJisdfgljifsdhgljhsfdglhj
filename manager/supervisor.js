@@ -1,8 +1,29 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { fork } = require('node:child_process');
 const sourceFiles = ['index.js', 'package.json', 'package-lock.json'];
 const dataAssets = ['data/lang/fr.json', 'data/lang/en.json'];
+// Détecte aussi les mises à jour faites par Git ou par copie de fichiers.
+function sourceRevision(source) {
+    const code = createHash('sha256'), dependencies = createHash('sha256');
+    const addFile = (hash, relative) => {
+        hash.update(relative.replaceAll('\\', '/')).update('\0');
+        hash.update(fs.readFileSync(path.join(source, relative))).update('\0');
+    };
+    const addDirectory = relative => {
+        const entries = fs.readdirSync(path.join(source, relative), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+        for (const entry of entries) {
+            const file = path.join(relative, entry.name);
+            if (entry.isDirectory()) addDirectory(file);
+            else if (entry.isFile()) addFile(code, file);
+        }
+    };
+    for (const file of sourceFiles) addFile(file === 'index.js' ? code : dependencies, file);
+    for (const dir of ['commands', 'events', 'utils']) addDirectory(dir);
+    addFile(code, 'data/changelogs.json');
+    return { code: code.digest('hex'), dependencies: dependencies.digest('hex') };
+}
 function prepare(source, runtime, record) {
     if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(record.id) || !/^\d{15,22}$/.test(record.ownerId)) throw new Error('Identité de location invalide.');
     const instancesRoot = path.resolve(runtime, 'instances');
@@ -41,7 +62,8 @@ class Supervisor {
     constructor(store, source, runtime, notify, spawn = fork, now = Date.now, log = console.log) {
         Object.assign(this, { store, source, runtime, notify, spawn, now, log });
         this.children = new Map(); this.stopping = false; this.busy = false;
-        this.removing = new Map(); this.updating = new Set(); this.appliedSourceVersion = null;
+        this.removing = new Map(); this.updating = new Set();
+        this.sourceRevision = null; this.pendingSource = null; this.pendingDependencies = null; this.nextSourceCheckAt = 0;
     }
     repairFailedInstances() {
         for (const record of Object.values(this.store.read())) {
@@ -142,22 +164,38 @@ class Supervisor {
         }
         this.log(`✅ Code ${String(commit).slice(0, 7)} synchronisé : ${restarted} bot(s) personnel(s) relancé(s).`);
     }
-    readSourceUpdate() {
-        try {
-            const request = JSON.parse(fs.readFileSync(path.join(this.runtime, 'source-update.json'), 'utf8'));
-            return request && request.deferred !== true && /^[\da-f]{7,64}$/i.test(request.commit) ? request : null;
-        } catch { return null; }
+    async checkSourceUpdate() {
+        if (this.now() < this.nextSourceCheckAt) return;
+        this.nextSourceCheckAt = this.now() + 60000;
+        let current;
+        try { current = sourceRevision(this.source); }
+        catch (error) {
+            if (this.sourceReadError !== error.message) this.log(`🔴 Lecture du code Protect impossible : ${error.message}`);
+            this.sourceReadError = error.message;
+            return;
+        }
+        this.sourceReadError = null;
+        if (!this.sourceRevision) { this.sourceRevision = current; return; }
+        if (current.dependencies !== this.sourceRevision.dependencies) {
+            if (this.pendingDependencies !== current.dependencies) this.log('🟡 Dépendances modifiées : lance npm install puis redémarre Protect pour synchroniser les bots personnels.');
+            this.pendingDependencies = current.dependencies;
+            this.pendingSource = null;
+            return;
+        }
+        this.pendingDependencies = null;
+        if (current.code === this.sourceRevision.code) { this.pendingSource = null; return; }
+        // Attend deux lectures identiques pour laisser une copie ou un pull se terminer.
+        if (this.pendingSource !== current.code) { this.pendingSource = current.code; return; }
+        await this.syncInstances(current.code);
+        this.sourceRevision = current;
+        this.pendingSource = null;
     }
     async tick() {
         if (this.busy || this.stopping) return;
         this.busy = true;
         const notices = [];
         try {
-            const request = this.readSourceUpdate();
-            if (request && request.commit !== this.appliedSourceVersion) {
-                await this.syncInstances(request.commit);
-                this.appliedSourceVersion = request.commit;
-            }
+            await this.checkSourceUpdate();
             for (const snapshot of Object.values(this.store.read())) {
                 if (this.stopping) break;
                 const record = this.store.read()[snapshot.id];
