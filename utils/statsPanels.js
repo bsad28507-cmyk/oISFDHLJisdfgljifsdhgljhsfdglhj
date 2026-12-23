@@ -24,15 +24,19 @@ async function embed(client, guild) {
     const members = fresh.memberCount ?? fresh.approximateMemberCount ?? guild.memberCount ?? guild.members.cache.size;
     const online = fresh.approximatePresenceCount ?? guild.presences.cache.filter(presence => ['online', 'idle', 'dnd'].includes(presence.status)).size;
     const voice = guild.voiceStates.cache.filter(state => state.channelId).size;
-    const card = g.embed(`📊 Statistiques ${guild.name}`, [
-        `👥 **Membres :** ${members}`,
-        `👤 **En ligne :** ${online}`,
-        `🔊 **En vocal :** ${voice}`,
-        `✨ **Boosts :** ${guild.premiumSubscriptionCount || 0}`,
-        '', `*Actualisé ${g.date(Date.now())} • Rafraîchissement automatique toutes les 5 minutes*`
+    const streaming = guild.voiceStates.cache.filter(state => state.channelId && state.streaming).size;
+    const card = g.embed('Statistiques', [
+        `*Membres :* **${members}**`,
+        `*En ligne :* **${online}**`,
+        `*En vocal :* **${voice}**`,
+        `*En stream :* **${streaming}**`,
+        `*Boosts :* **${guild.premiumSubscriptionCount || 0}**`
     ].join('\n'));
-    const icon = guild.iconURL({ size: 256 });
-    if (icon) card.setThumbnail(icon);
+    card.setTitle(null);
+    const botAvatar = client.user?.displayAvatarURL({ size: 64 });
+    card.setAuthor({ name: `${guild.name} # Statistiques !`, ...(botAvatar ? { iconURL: botAvatar } : {}) });
+    const thumbnail = client.user?.displayAvatarURL({ size: 256 }) || guild.iconURL({ size: 256 });
+    if (thumbnail) card.setThumbnail(thumbnail);
     return card;
 }
 async function publish(message, client) {

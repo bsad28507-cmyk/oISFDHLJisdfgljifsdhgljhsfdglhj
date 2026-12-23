@@ -9,7 +9,7 @@ const definitions = {
     boosters: ['boosters', 'Affiche la liste des membres boostant le serveur'],
     rolemembers: ['rolemembers <rôle>', 'Affiche la liste des membres ayant un rôle précis'],
     serverinfo: ['serverinfo', 'Affiche les informations relatives au serveur'],
-    stats: ['stats', 'Affiche les statistiques du serveur : membres, membres en ligne, vocal et boosts'],
+    stats: ['stats', 'Affiche les statistiques du serveur : membres, membres en ligne, vocal, stream et boosts'],
     vocinfo: ['vocinfo', "Affiche les informations relatives à l'activité vocale du serveur"],
     role: ['role <rôle>', 'Affiche les informations relatives à un rôle'],
     channel: ['channel [salon]', 'Affiche les informations relatives à un salon'],
